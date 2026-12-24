@@ -4,6 +4,7 @@ const lexer_pkg = @import("lexer.zig");
 const ast_pkg = @import("ast.zig");
 
 const Lexer = lexer_pkg.Lexer;
+const Cursor = lexer_pkg.Cursor;
 const Allocator = std.mem.Allocator;
 const ProgramDecl = ast_pkg.ProgramDecl;
 const StructFieldDecl = ast_pkg.StructFieldDecl;
@@ -11,6 +12,8 @@ const StructFieldInit = ast_pkg.StructFieldInit;
 const Stmt = ast_pkg.Stmt;
 const BlockStmt = ast_pkg.BlockStmt;
 const Expr = ast_pkg.Expr;
+const UnaryOp = ast_pkg.UnaryOp;
+const BinaryOp = ast_pkg.BinaryOp;
 const TypeExpr = ast_pkg.TypeExpr;
 const Ast = ast_pkg.Ast;
 const Arg = ast_pkg.Arg;
@@ -262,7 +265,125 @@ fn parse_block_stmt(l: *Lexer, alloc: Allocator) !BlockStmt {
     return .{ .stmts = block };
 }
 
+fn create_binary_expr(
+    alloc: Allocator,
+    operator: BinaryOp,
+    left: Expr,
+    right: Expr,
+    file_path: []const u8,
+    cursor: Cursor,
+    file_content: []const u8,
+) error{OutOfMemory}!Expr {
+    const left_expr = try alloc.create(Expr);
+    left_expr.* = left;
+    const right_expr = try alloc.create(Expr);
+    right_expr.* = right;
+    return Expr.create_binary(operator, left_expr, right_expr, file_path, cursor, file_content);
+}
+
 fn parse_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    return parse_or_expr(l, alloc);
+}
+
+fn parse_or_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    var left = try parse_and_expr(l, alloc);
+
+    while (l.token == .or_) {
+        const operator_cursor = l.previous_cursor;
+        l.eat(.or_);
+        const right = try parse_and_expr(l, alloc);
+        left = try create_binary_expr(alloc, .or_, left, right, l.file_path, operator_cursor, l.content);
+    }
+
+    return left;
+}
+
+fn parse_and_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    var left = try parse_comparison_expr(l, alloc);
+
+    while (l.token == .and_) {
+        const operator_cursor = l.previous_cursor;
+        l.eat(.and_);
+        const right = try parse_comparison_expr(l, alloc);
+        left = try create_binary_expr(alloc, .and_, left, right, l.file_path, operator_cursor, l.content);
+    }
+
+    return left;
+}
+
+fn parse_comparison_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    var left = try parse_additive_expr(l, alloc);
+
+    while (true) {
+        const operator: BinaryOp = switch (l.token) {
+            .eql => .equal,
+            .neq => .not_equal,
+            .lt => .less,
+            .le => .less_equal,
+            .gt => .greater,
+            .ge => .greater_equal,
+            else => break,
+        };
+        const operator_cursor = l.previous_cursor;
+        l.nexti();
+
+        const right = try parse_additive_expr(l, alloc);
+        left = try create_binary_expr(alloc, operator, left, right, l.file_path, operator_cursor, l.content);
+    }
+
+    return left;
+}
+
+fn parse_additive_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    var left = try parse_multiplicative_expr(l, alloc);
+
+    while (l.token == .plus or l.token == .minus) {
+        const operator: BinaryOp = if (l.token == .plus) .add else .subtract;
+        const operator_cursor = l.previous_cursor;
+        l.nexti();
+
+        const right = try parse_multiplicative_expr(l, alloc);
+        left = try create_binary_expr(alloc, operator, left, right, l.file_path, operator_cursor, l.content);
+    }
+
+    return left;
+}
+
+fn parse_multiplicative_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    var left = try parse_unary_expr(l, alloc);
+
+    while (true) {
+        const operator: BinaryOp = switch (l.token) {
+            .prod => .multiply,
+            .div => .divide,
+            .modulo => .modulo,
+            else => break,
+        };
+        const operator_cursor = l.previous_cursor;
+        l.nexti();
+
+        const right = try parse_unary_expr(l, alloc);
+        left = try create_binary_expr(alloc, operator, left, right, l.file_path, operator_cursor, l.content);
+    }
+
+    return left;
+}
+
+fn parse_unary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    if (l.token == .minus or l.token == .not_) {
+        const operator: UnaryOp = if (l.token == .minus) .negate else .not_;
+        const operator_cursor = l.previous_cursor;
+        l.nexti();
+
+        const operand_expr = try alloc.create(Expr);
+        operand_expr.* = try parse_unary_expr(l, alloc);
+        return Expr.create_unary(operator, operand_expr, l.file_path, operator_cursor, l.content);
+    }
+
+    return parse_postfix_expr(l, alloc);
+}
+
+fn parse_postfix_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     var expr = try parse_primary_expr(l, alloc);
 
     while (l.token == .dot or l.token == .obracket) {
@@ -305,7 +426,12 @@ fn parse_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
 }
 
 fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
-    if (l.token == .id) {
+    if (l.token == .oparen) {
+        l.eat(.oparen);
+        const inner_expr = try parse_expr(l, alloc);
+        l.eat(.cparen);
+        return inner_expr;
+    } else if (l.token == .id) {
         const next_l = l.nextl();
         if (next_l.token == .oparen) {
             return parse_fn_call_expr(l, alloc);

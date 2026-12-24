@@ -88,6 +88,7 @@ pub fn main(init: std.process.Init) !void {
                 SemaErr.TypeMismatch => std.debug.print("type mismatch\n", .{}),
                 SemaErr.BreakOutsideLoop => std.debug.print("break outside loop\n", .{}),
                 SemaErr.ContinueOutsideLoop => std.debug.print("continue outside loop\n", .{}),
+                SemaErr.InvalidAssignmentTarget => std.debug.print("invalid assignment target\n", .{}),
                 SemaErr.OutOfMemory => return SemaErr.OutOfMemory,
             }
             return;

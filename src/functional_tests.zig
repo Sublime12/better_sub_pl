@@ -52,6 +52,11 @@ const test_cases = [_]TestCase{
         .file_path = "examples/while_loop.sub",
         .expected_stdout = "ABCDEFGH",
     },
+    .{
+        .name = "reassignment of vars, struct fields, arrays, and dynamic elements",
+        .file_path = "examples/reassignment.sub",
+        .expected_stdout = "BCEFGKLNPQVXWQYQZABHoHo",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

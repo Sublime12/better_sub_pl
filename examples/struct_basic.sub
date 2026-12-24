@@ -1,0 +1,29 @@
+struct CharBox {
+    ch: u8,
+    active: bool,
+    code: i32,
+}
+
+fn main() {
+    var b1: CharBox = @CharBox{
+        .ch = 65,
+        .active = true,
+        .code = 1,
+    };
+    var b2: CharBox = @CharBox{
+        .active = false,
+        .code = 0,
+        .ch = 88,
+    };
+    var b3: CharBox = b1;
+
+    if b1.active {
+        put_char(b1.ch);
+    }
+    if b2.active {
+        put_char(b2.ch);
+    }
+    if b3.code {
+        put_char(b3.ch);
+    }
+}

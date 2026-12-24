@@ -14,8 +14,15 @@ pub fn print_error_line(
     content: []const u8,
     cursor: Cursor,
 ) void {
-    var begin: usize = cursor.pos;
-    var end: usize = cursor.pos;
+    if (builtin.is_test) return;
+    if (content.len == 0) {
+        std.debug.print("\n{s}: ", .{file_path});
+        std.debug.print(fmt ++ "\n", args);
+        return;
+    }
+
+    var begin: usize = @min(cursor.pos, content.len - 1);
+    var end: usize = @min(cursor.pos, content.len);
 
     var nb_line: usize = 3;
     while (true) {
@@ -45,7 +52,8 @@ pub fn print_error_line(
     std.debug.print(fmt ++ "\n", args);
     std.debug.print("{s}\n", .{content_error});
 
-    for (0..cursor.col - 1) |_| {
+    const pad = if (cursor.col > 0) cursor.col - 1 else 0;
+    for (0..pad) |_| {
         std.debug.print(" ", .{});
     }
     std.debug.print(RED_TAG ++ "^" ++ END_TAG ++ "\n", .{});

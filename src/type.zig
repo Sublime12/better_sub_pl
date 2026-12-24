@@ -1,7 +1,39 @@
 const std = @import("std");
 
+pub const TypeId = usize;
+
+pub const PrimitiveKind = enum {
+    i32,
+    u8,
+    bool,
+};
+
+pub const StructField = struct {
+    name: []const u8,
+    type_id: TypeId,
+    offset: usize,
+};
+
+pub const StructType = struct {
+    name: []const u8,
+    fields: std.ArrayList(StructField),
+
+    pub fn get_field(self: StructType, field_name: []const u8) ?StructField {
+        for (self.fields.items) |field| {
+            if (std.mem.eql(u8, field.name, field_name)) return field;
+        }
+        return null;
+    }
+};
+
+pub const TypeKind = union(enum) {
+    primitive: PrimitiveKind,
+    struct_: StructType,
+};
+
 pub const Type = struct {
     name: []const u8,
     size: usize,
-    childrens: std.ArrayList(Type),
+    alignment: usize,
+    kind: TypeKind,
 };

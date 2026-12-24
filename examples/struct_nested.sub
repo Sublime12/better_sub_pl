@@ -1,0 +1,47 @@
+struct Outer {
+    inner: Inner,
+    tag: u8,
+}
+
+struct Inner {
+    first: u8,
+    flag: bool,
+    second: u8,
+}
+
+fn main() {
+    var o1: Outer = @Outer{
+        .inner = @Inner{
+            .first = 65,
+            .flag = true,
+            .second = 66,
+        },
+        .tag = 67,
+    };
+
+    if o1.inner.flag {
+        put_char(o1.inner.first);
+        put_char(o1.inner.second);
+        put_char(o1.tag);
+    }
+
+    var copied: Inner = o1.inner;
+    put_char(copied.first);
+
+    var in2: Inner = @Inner{
+        .first = 88,
+        .flag = false,
+        .second = 69,
+    };
+    var o2: Outer = @Outer{
+        .inner = in2,
+        .tag = 68,
+    };
+
+    if o2.inner.flag {
+        put_char(o2.inner.first);
+    } else {
+        put_char(o2.inner.second);
+        put_char(o2.tag);
+    }
+}

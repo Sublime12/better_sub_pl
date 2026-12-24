@@ -27,6 +27,16 @@ const test_cases = [_]TestCase{
         .file_path = "examples/if_nested_and_vars.sub",
         .expected_stdout = "ABDC",
     },
+    .{
+        .name = "struct basic init, copy, and field access",
+        .file_path = "examples/struct_basic.sub",
+        .expected_stdout = "AA",
+    },
+    .{
+        .name = "struct nested forward ref and chained fields",
+        .file_path = "examples/struct_nested.sub",
+        .expected_stdout = "ABCAED",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

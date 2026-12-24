@@ -8,6 +8,51 @@ const Writer = std.Io.Writer;
 const panic = std.debug.panic;
 const assert = std.debug.assert;
 
+//////////// TypeExpr structs
+
+pub const TypeExprTag = enum {
+    named,
+};
+
+pub const TypeExprAs = union(TypeExprTag) {
+    named: []const u8,
+};
+
+pub const TypeExpr = struct {
+    const Self = @This();
+
+    cursor: Cursor = .empty,
+    file_path: []const u8 = "",
+    file_content: []const u8 = "",
+    as: TypeExprAs,
+
+    pub fn create_named(
+        name: []const u8,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) TypeExpr {
+        return .{
+            .as = .{ .named = name },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
+    pub fn create_builtin(name: []const u8) TypeExpr {
+        return .{
+            .as = .{ .named = name },
+        };
+    }
+
+    pub fn print(self: Self, w: *Writer) void {
+        switch (self.as) {
+            .named => |name| w.print("{s}", .{name}) catch unreachable,
+        }
+    }
+};
+
 //////////// Program Block
 
 pub const Ast = struct {
@@ -26,20 +71,37 @@ pub const Ast = struct {
 };
 
 const ProgramDeclTag = enum {
-    // struct_,
+    struct_decl,
     fn_decl,
 };
 
 pub const ProgramDecl = union(ProgramDeclTag) {
     const Self = @This();
 
+    struct_decl: StructDecl,
     fn_decl: FnDecl,
+
+    pub fn create_struct(
+        name: []const u8,
+        fields: std.ArrayList(StructFieldDecl),
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) ProgramDecl {
+        return .{ .struct_decl = .{
+            .name = name,
+            .fields = fields,
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        } };
+    }
 
     pub fn create_fn(
         name: []const u8,
         args: std.ArrayList(Arg),
         body: BlockStmt,
-        return_type: ?[]const u8,
+        return_type: ?TypeExpr,
     ) ProgramDecl {
         return .{ .fn_decl = .{
             .fn_sign = .{
@@ -53,15 +115,47 @@ pub const ProgramDecl = union(ProgramDeclTag) {
 
     pub fn print(self: Self, w: *Writer, nindent: usize) void {
         switch (self) {
+            .struct_decl => |struct_decl| struct_decl.print(w, nindent),
             .fn_decl => |fn_decl| fn_decl.print(w, nindent),
         }
+    }
+};
+
+pub const StructFieldDecl = struct {
+    name: []const u8,
+    type_: TypeExpr,
+    cursor: Cursor,
+    file_path: []const u8,
+    file_content: []const u8,
+};
+
+pub const StructDecl = struct {
+    const Self = @This();
+
+    name: []const u8,
+    fields: std.ArrayList(StructFieldDecl),
+    cursor: Cursor,
+    file_path: []const u8,
+    file_content: []const u8,
+
+    pub fn print(self: Self, w: *Writer, indent: usize) void {
+        print_nindent(w, indent);
+        w.print("struct {s} {{\n", .{self.name}) catch unreachable;
+        for (self.fields.items) |field| {
+            print_nindent(w, indent + 1);
+            w.print("{s}: ", .{field.name}) catch unreachable;
+            field.type_.print(w);
+            w.print(",\n", .{}) catch unreachable;
+        }
+        print_nindent(w, indent);
+        w.print("}}", .{}) catch unreachable;
     }
 };
 
 pub const FnSignDecl = struct {
     name: []const u8,
     args: std.ArrayList(Arg),
-    return_type: ?[]const u8,
+    return_type: ?TypeExpr,
 };
 
 pub const FnDecl = struct {
@@ -74,12 +168,15 @@ pub const FnDecl = struct {
         print_nindent(w, indent);
         w.print("fn {s}(", .{self.fn_sign.name}) catch unreachable;
         for (self.fn_sign.args.items, 0..) |arg, i| {
-            w.print("{s}: {s}", .{ arg.name, arg.type_ }) catch unreachable;
+            w.print("{s}: ", .{arg.name}) catch unreachable;
+            arg.type_.print(w);
             if (i < self.fn_sign.args.items.len - 1) w.print(", ", .{}) catch unreachable;
         }
 
-        if (self.fn_sign.return_type) |rt| {
-            w.print(") {s} {{\n", .{rt}) catch unreachable;
+        if (self.fn_sign.return_type) |return_type| {
+            w.print(") ", .{}) catch unreachable;
+            return_type.print(w);
+            w.print(" {{\n", .{}) catch unreachable;
         } else {
             w.print(") {{\n", .{}) catch unreachable;
         }
@@ -95,7 +192,7 @@ pub const FnDecl = struct {
 
 pub const Arg = struct {
     name: []const u8,
-    type_: []const u8,
+    type_: TypeExpr,
 };
 
 pub const BlockStmt = struct {
@@ -110,6 +207,8 @@ const ExprTag = enum {
     fn_call,
     str,
     var_,
+    struct_init,
+    field_access,
 };
 
 pub const Expr = struct {
@@ -194,6 +293,42 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_struct_init(
+        type_name: []const u8,
+        fields: std.ArrayList(StructFieldInit),
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .struct_init = .{
+                .type_name = type_name,
+                .fields = fields,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
+    pub fn create_field_access(
+        object: *Expr,
+        field: []const u8,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .field_access = .{
+                .object = object,
+                .field = field,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn print(self: Self, w: *Writer) void {
         switch (self.as) {
             .str => |str| w.print("\"{s}\"", .{str}) catch unreachable,
@@ -202,7 +337,9 @@ pub const Expr = struct {
             .arith => |arith| {
                 w.print("{}", .{arith.i32_value}) catch unreachable;
             },
-            .bool_ => |b| w.print("{}", .{b.value}) catch unreachable,
+            .bool_ => |bool_expr| w.print("{}", .{bool_expr.value}) catch unreachable,
+            .struct_init => |struct_init| struct_init.print(w),
+            .field_access => |field_access| field_access.print(w),
         }
     }
 };
@@ -215,6 +352,8 @@ pub const ExprAs = union(ExprTag) {
     fn_call: FnCallExpr,
     str: []const u8,
     var_: []const u8,
+    struct_init: StructInitExpr,
+    field_access: FieldAccessExpr,
 };
 
 const ArithTag = enum {
@@ -229,6 +368,45 @@ const ArithExpr = union(ArithTag) {
 
 const BoolExpr = struct {
     value: bool,
+};
+
+pub const StructFieldInit = struct {
+    name: []const u8,
+    value: Expr,
+    cursor: Cursor,
+    file_path: []const u8,
+    file_content: []const u8,
+};
+
+pub const StructInitExpr = struct {
+    const Self = @This();
+
+    type_name: []const u8,
+    fields: std.ArrayList(StructFieldInit),
+
+    pub fn print(self: Self, w: *Writer) void {
+        w.print("@{s}{{ ", .{self.type_name}) catch unreachable;
+        for (self.fields.items, 0..) |field, i| {
+            w.print(".{s} = ", .{field.name}) catch unreachable;
+            field.value.print(w);
+            if (i < self.fields.items.len - 1) {
+                w.print(", ", .{}) catch unreachable;
+            }
+        }
+        w.print(" }}", .{}) catch unreachable;
+    }
+};
+
+pub const FieldAccessExpr = struct {
+    const Self = @This();
+
+    object: *Expr,
+    field: []const u8,
+
+    pub fn print(self: Self, w: *Writer) void {
+        self.object.print(w);
+        w.print(".{s}", .{self.field}) catch unreachable;
+    }
 };
 
 pub const FnCallExpr = struct {
@@ -267,7 +445,7 @@ pub const Stmt = union(StmtTag) {
 
     pub fn create_declare_and_assign(
         var_: []const u8,
-        type_: []const u8,
+        type_: TypeExpr,
         value: Expr,
     ) Stmt {
         return .{ .declare_and_assign = .{
@@ -336,12 +514,14 @@ const DeclareAndAssignStmt = struct {
     const Self = @This();
 
     var_: []const u8,
-    type_: []const u8,
+    type_: TypeExpr,
     value: Expr,
 
     pub fn print(self: Self, w: *Writer, indent: usize) void {
         print_nindent(w, indent);
-        w.print("var {s}: {s} = ", .{ self.var_, self.type_ }) catch unreachable;
+        w.print("var {s}: ", .{self.var_}) catch unreachable;
+        self.type_.print(w);
+        w.print(" = ", .{}) catch unreachable;
         self.value.print(w);
         w.print(";", .{}) catch unreachable;
     }

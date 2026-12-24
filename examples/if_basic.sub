@@ -1,0 +1,14 @@
+fn main() {
+    if true {
+        put_char(65);
+    }
+    if false {
+        put_char(88);
+    }
+    if 1 {
+        put_char(66);
+    }
+    if 0 {
+        put_char(89);
+    }
+}

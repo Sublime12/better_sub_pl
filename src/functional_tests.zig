@@ -12,6 +12,21 @@ const test_cases = [_]TestCase{
         .file_path = "examples/helloworld.sub",
         .expected_stdout = "A",
     },
+    .{
+        .name = "if basic bool and int conditions",
+        .file_path = "examples/if_basic.sub",
+        .expected_stdout = "AB",
+    },
+    .{
+        .name = "if elseif else branches",
+        .file_path = "examples/if_elseif_else.sub",
+        .expected_stdout = "ABCD",
+    },
+    .{
+        .name = "nested if and scoped variables",
+        .file_path = "examples/if_nested_and_vars.sub",
+        .expected_stdout = "ABDC",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

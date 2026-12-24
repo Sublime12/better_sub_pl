@@ -180,6 +180,20 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_bool(
+        value: bool,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .bool_ = .{ .value = value } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn print(self: Self, w: *Writer) void {
         switch (self.as) {
             .str => |str| w.print("\"{s}\"", .{str}) catch unreachable,
@@ -188,7 +202,7 @@ pub const Expr = struct {
             .arith => |arith| {
                 w.print("{}", .{arith.i32_value}) catch unreachable;
             },
-            .bool_ => panic("print unimplemented for bool", .{}),
+            .bool_ => |b| w.print("{}", .{b.value}) catch unreachable,
         }
     }
 };
@@ -344,7 +358,7 @@ const NoAssignStmt = struct {
     }
 };
 
-const IfStmt = struct {
+pub const IfStmt = struct {
     const Self = @This();
 
     if_eval: Expr,

@@ -193,6 +193,15 @@ fn parse_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
             l.previous_cursor,
             l.content,
         );
+    } else if (l.token == .bool_) {
+        const value = l.bool_value.?;
+        l.eat(.bool_);
+        return Expr.create_bool(
+            value,
+            l.file_path,
+            l.previous_cursor,
+            l.content,
+        );
     }
     panic("parse_expr panics with {}, name: {s}", .{ l.token, l.name.as_str(l.content) });
 }

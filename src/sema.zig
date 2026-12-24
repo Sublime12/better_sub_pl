@@ -86,6 +86,7 @@ fn sema_block(
     for (block.stmts.items) |stmt| {
         switch (stmt) {
             .declare_and_assign => |assign| {
+                try sema_expr(assign.value, decl_vars, fn_names);
                 const arg: Arg = .{
                     .name = assign.var_,
                     .type_ = assign.type_,
@@ -97,6 +98,15 @@ fn sema_block(
             .if_ => |if_| {
                 try sema_expr(if_.if_eval, decl_vars, fn_names);
                 try sema_block(alloc, if_.if_body, decl_vars, fn_names);
+
+                for (if_.elseif_evals.items, if_.elseif_thens.items) |eval, then_block| {
+                    try sema_expr(eval, decl_vars, fn_names);
+                    try sema_block(alloc, then_block, decl_vars, fn_names);
+                }
+
+                if (if_.else_then) |else_block| {
+                    try sema_block(alloc, else_block, decl_vars, fn_names);
+                }
             },
         }
     }
@@ -154,9 +164,15 @@ fn register_common_types(alloc: Allocator, types: *std.ArrayList(Type)) !void {
         .size = 1,
         .childrens = .empty,
     };
+    const bool_t: Type = .{
+        .name = "bool",
+        .size = 1,
+        .childrens = .empty,
+    };
 
     try types.append(alloc, i32_t);
     try types.append(alloc, u8_t);
+    try types.append(alloc, bool_t);
 }
 
 fn register_common_fns(alloc: Allocator, fn_names: *std.ArrayList(FnInfoDecl)) !void {

@@ -119,7 +119,7 @@ fn calculate_block_stack_size(block: BlockStmt, sema_result: SemaResult, start_o
             },
             .break_, .continue_ => {},
             .no_assign => {},
-            .assign => panic("gen not implemented for assign", .{}),
+            .assign => {},
         }
     }
     return current;
@@ -213,7 +213,14 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                 const loop_id = context.loop_stack.items[context.loop_stack.items.len - 1];
                 print(w, "  jmp .L_while_start_{}\n", .{loop_id});
             },
-            .assign => panic("gen not implemented for assign", .{}),
+            .assign => |assign| {
+                if (try_resolve_static_lvalue(context, assign.lvalue)) |target| {
+                    try gen_store_expr_at(context, w, target.rbp_offset, target.type_id, assign.rvalue);
+                } else {
+                    const target_type_id = try gen_lvalue_address_to_rcx(context, w, assign.lvalue);
+                    try gen_store_expr_to_rcx_address(context, w, target_type_id, assign.rvalue);
+                }
+            },
         }
     }
 }
@@ -310,6 +317,117 @@ fn gen_store_expr_at(
     }
 }
 
+fn gen_store_expr_to_rcx_address(
+    context: *CodegenContext,
+    w: *Writer,
+    destination_type_id: TypeId,
+    expr: Expr,
+) error{OutOfMemory}!void {
+    print(w, "  sub rsp, 16\n", .{});
+    print(w, "  mov qword ptr [rsp], rcx\n", .{});
+    try gen_store_expr_to_saved_address(context, w, 0, destination_type_id, expr);
+    print(w, "  add rsp, 16\n", .{});
+}
+
+fn gen_store_expr_to_saved_address(
+    context: *CodegenContext,
+    w: *Writer,
+    destination_offset: usize,
+    destination_type_id: TypeId,
+    expr: Expr,
+) error{OutOfMemory}!void {
+    const destination_type = context.sema_result.get_type(destination_type_id);
+
+    switch (expr.as) {
+        .arith => |arith| {
+            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+            print(w, "  mov {s} ptr [rcx + {}], {}\n", .{
+                size_mov(destination_type.size),
+                destination_offset,
+                arith.i32_value,
+            });
+        },
+        .bool_ => |bool_expr| {
+            const value: u8 = if (bool_expr.value) 1 else 0;
+            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+            print(w, "  mov {s} ptr [rcx + {}], {}\n", .{
+                size_mov(destination_type.size),
+                destination_offset,
+                value,
+            });
+        },
+        .struct_init => |struct_init| {
+            const struct_type = destination_type.kind.struct_;
+            for (struct_init.fields.items) |field_init| {
+                const struct_field = struct_type.get_field(field_init.name) orelse
+                    panic("field {s} not found in struct {s}", .{ field_init.name, struct_type.name });
+                try gen_store_expr_to_saved_address(
+                    context,
+                    w,
+                    destination_offset + struct_field.offset,
+                    struct_field.type_id,
+                    field_init.value,
+                );
+            }
+        },
+        .array_init => |array_init| {
+            const array_type = destination_type.kind.array;
+            const element_type = context.sema_result.get_type(array_type.element_type_id);
+            for (array_init.elements.items, 0..) |element, index| {
+                try gen_store_expr_to_saved_address(
+                    context,
+                    w,
+                    destination_offset + index * element_type.size,
+                    array_type.element_type_id,
+                    element,
+                );
+            }
+        },
+        .str => |string_bytes| {
+            assert(destination_type.kind == .array);
+            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+            for (string_bytes, 0..) |byte_value, index| {
+                print(w, "  mov byte ptr [rcx + {}], {}\n", .{
+                    destination_offset + index,
+                    byte_value,
+                });
+            }
+        },
+        .var_, .field_access, .index_access => {
+            switch (destination_type.kind) {
+                .struct_, .array => {
+                    if (try_resolve_static_lvalue(context, expr)) |source| {
+                        print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                        gen_copy_to_rcx(w, source.rbp_offset, destination_offset, destination_type.size);
+                    } else {
+                        _ = try gen_lvalue_address_to_rcx(context, w, expr);
+                        print(w, "  mov rdx, qword ptr [rsp]\n", .{});
+                        gen_copy_rcx_to_rdx(w, destination_offset, destination_type.size);
+                    }
+                },
+                .primitive => {
+                    try gen_expr_to_eax(context, w, expr);
+                    print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                    print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
+                        size_mov(destination_type.size),
+                        destination_offset,
+                        register_for_size(destination_type.size),
+                    });
+                },
+            }
+        },
+        .fn_call => {
+            try gen_expr_to_eax(context, w, expr);
+            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+            print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
+                size_mov(destination_type.size),
+                destination_offset,
+                register_for_size(destination_type.size),
+            });
+        },
+    }
+}
+
 fn gen_copy_bytes(w: *Writer, source_rbp_offset: usize, destination_rbp_offset: usize, size: usize) void {
     var offset: usize = 0;
     while (offset + 4 <= size) : (offset += 4) {
@@ -331,6 +449,30 @@ fn gen_copy_from_rcx(w: *Writer, destination_rbp_offset: usize, size: usize) voi
     while (offset < size) : (offset += 1) {
         print(w, "  movzx eax, byte ptr [rcx + {}]\n", .{offset});
         print(w, "  mov byte ptr [rbp - {}], al\n", .{destination_rbp_offset - offset});
+    }
+}
+
+fn gen_copy_to_rcx(w: *Writer, source_rbp_offset: usize, destination_offset: usize, size: usize) void {
+    var offset: usize = 0;
+    while (offset + 4 <= size) : (offset += 4) {
+        print(w, "  mov eax, dword ptr [rbp - {}]\n", .{source_rbp_offset - offset});
+        print(w, "  mov dword ptr [rcx + {}], eax\n", .{destination_offset + offset});
+    }
+    while (offset < size) : (offset += 1) {
+        print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{source_rbp_offset - offset});
+        print(w, "  mov byte ptr [rcx + {}], al\n", .{destination_offset + offset});
+    }
+}
+
+fn gen_copy_rcx_to_rdx(w: *Writer, destination_offset: usize, size: usize) void {
+    var offset: usize = 0;
+    while (offset + 4 <= size) : (offset += 4) {
+        print(w, "  mov eax, dword ptr [rcx + {}]\n", .{offset});
+        print(w, "  mov dword ptr [rdx + {}], eax\n", .{destination_offset + offset});
+    }
+    while (offset < size) : (offset += 1) {
+        print(w, "  movzx eax, byte ptr [rcx + {}]\n", .{offset});
+        print(w, "  mov byte ptr [rdx + {}], al\n", .{destination_offset + offset});
     }
 }
 
@@ -774,4 +916,70 @@ test "codegen nested while loops jump to innermost loop" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_2\n  jmp .L_while_start_1\n.L_if_end_2:\n  jmp .L_while_end_1\n  jmp .L_while_start_1\n.L_while_end_1:\n") != null);
     // Outer if (label 3) continues outer loop (label 0), followed by outer break to label 0
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_3\n  jmp .L_while_start_0\n.L_if_end_3:\n  jmp .L_while_end_0\n  jmp .L_while_start_0\n.L_while_end_0:\n") != null);
+}
+
+test "codegen static reassignment for vars, struct fields, and arrays" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\struct Box {
+        \\    letter: u8,
+        \\    value: i32,
+        \\}
+        \\fn main() {
+        \\    var box: Box = @Box{ .letter = 65, .value = 1 };
+        \\    box.letter = 66;
+        \\    box.value = 42;
+        \\    var letters: [2]u8 = "Hi";
+        \\    letters[1] = 33;
+        \\}
+    );
+
+    // Box at [rbp - 8] (size 8, align 4): letter at [rbp - 8], value at [rbp - 4]
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 8], 66\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov dword ptr [rbp - 4], 42\n") != null);
+    // letters at [rbp - 10] (size 2, align 1): letters[1] at [rbp - 9]
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 9], 33\n") != null);
+}
+
+test "codegen dynamic array reassignment preserves destination address" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\struct Entry {
+        \\    letter: u8,
+        \\    enabled: bool,
+        \\}
+        \\fn main() {
+        \\    var values: [2]i32 = [10, 20];
+        \\    var left: i32 = 0;
+        \\    var right: i32 = 1;
+        \\    values[left] = values[right];
+        \\
+        \\    var entries: [2]Entry = [
+        \\        @Entry{ .letter = 65, .enabled = false },
+        \\        @Entry{ .letter = 66, .enabled = true },
+        \\    ];
+        \\    entries[left] = entries[right];
+        \\
+        \\    var words: [2][5]u8 = [
+        \\        "12345",
+        \\        "67890",
+        \\    ];
+        \\    var template: [5]u8 = "Hello";
+        \\    words[right] = template;
+        \\    words[left] = words[right];
+        \\}
+    );
+
+    // Dynamic primitive assignment saves destination pointer, loads rvalue, restores rcx, stores dword
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rcx]\n  mov rcx, qword ptr [rsp]\n  mov dword ptr [rcx + 0], eax\n") != null);
+    // Dynamic aggregate copy uses rcx (source) and rdx (saved destination)
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rdx, qword ptr [rsp]\n  movzx eax, byte ptr [rcx + 0]\n  mov byte ptr [rdx + 0], al\n") != null);
+    // 5-byte dynamic copy uses both dword and trailing byte transfers
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rcx + 0]\n  mov dword ptr [rdx + 0], eax\n  movzx eax, byte ptr [rcx + 4]\n  mov byte ptr [rdx + 4], al\n") != null);
 }

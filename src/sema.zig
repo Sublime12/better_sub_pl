@@ -45,6 +45,7 @@ pub const SemaErr = error{
     TypeMismatch,
     BreakOutsideLoop,
     ContinueOutsideLoop,
+    InvalidAssignmentTarget,
 };
 
 pub const SemaResult = struct {
@@ -358,7 +359,29 @@ fn sema_block(
                     .type_id = declared_type_id,
                 });
             },
-            .assign => unreachable,
+            .assign => |assign| {
+                if (!is_valid_lvalue(assign.lvalue)) {
+                    print_error_line(
+                        "invalid assignment target",
+                        .{},
+                        assign.lvalue.file_path,
+                        assign.lvalue.file_content,
+                        assign.lvalue.cursor,
+                    );
+                    return SemaErr.InvalidAssignmentTarget;
+                }
+                const target_type_id = (try sema_expr(alloc, assign.lvalue, decl_vars, result)) orelse {
+                    print_error_line(
+                        "invalid assignment target",
+                        .{},
+                        assign.lvalue.file_path,
+                        assign.lvalue.file_content,
+                        assign.lvalue.cursor,
+                    );
+                    return SemaErr.InvalidAssignmentTarget;
+                };
+                try validate_value_for_type(alloc, target_type_id, assign.rvalue, decl_vars, result);
+            },
             .no_assign => |no_assign| {
                 _ = try sema_expr(alloc, no_assign.rvalue, decl_vars, result);
             },
@@ -525,6 +548,15 @@ fn check_condition_expr(
             .primitive => {},
         }
     }
+}
+
+fn is_valid_lvalue(expr: Expr) bool {
+    return switch (expr.as) {
+        .var_ => true,
+        .field_access => |field_access| is_valid_lvalue(field_access.object.*),
+        .index_access => |index_access| is_valid_lvalue(index_access.object.*),
+        .arith, .bool_, .str, .fn_call, .struct_init, .array_init => false,
+    };
 }
 
 fn is_assignable(
@@ -1086,6 +1118,150 @@ test "sema while loop, break, and continue" {
         \\        break;
         \\    }
         \\    continue;
+        \\}
+    ));
+}
+
+test "sema valid reassignments" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    _ = try test_run_sema(alloc,
+        \\struct Inner {
+        \\    value: i32,
+        \\    letter: u8,
+        \\}
+        \\struct Outer {
+        \\    inner: Inner,
+        \\    items: [2]Inner,
+        \\}
+        \\fn main() {
+        \\    var count: i32 = 1;
+        \\    count = 2;
+        \\
+        \\    var flag: bool = false;
+        \\    flag = true;
+        \\
+        \\    var letter: u8 = 65;
+        \\    letter = 66;
+        \\
+        \\    var inner: Inner = @Inner{ .value = 1, .letter = 65 };
+        \\    inner.value = 10;
+        \\    inner.letter = letter;
+        \\    inner = @Inner{ .value = 20, .letter = 67 };
+        \\
+        \\    var other: Inner = inner;
+        \\    inner = other;
+        \\
+        \\    var outer: Outer = @Outer{
+        \\        .inner = inner,
+        \\        .items = [inner, other],
+        \\    };
+        \\    outer.inner.value = 30;
+        \\    outer.items[0] = inner;
+        \\    outer.items[count].letter = 68;
+        \\    outer.items = [other, inner];
+        \\
+        \\    var text: [3]u8 = "abc";
+        \\    text = "xyz";
+        \\    text[0] = 65;
+        \\    text[count] = text[0];
+        \\}
+    );
+}
+
+test "sema rejects invalid reassignments" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    1 = 2;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    true = false;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    put_char(65) = 1;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\struct Point { x: i32 }
+        \\fn main() {
+        \\    var p: Point = @Point{ .x = 1 };
+        \\    @Point{ .x = 1 } = p;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\struct Point { x: i32 }
+        \\fn main() {
+        \\    @Point{ .x = 1 }.x = 2;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    [1, 2][0] = 3;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    "ab"[0] = 65;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.UndeclaredVar, test_run_sema(alloc,
+        \\fn main() {
+        \\    missing = 1;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    x = true;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\struct A { x: i32 }
+        \\struct B { x: i32 }
+        \\fn main() {
+        \\    var a: A = @A{ .x = 1 };
+        \\    a = @B{ .x = 2 };
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
+        \\fn main() {
+        \\    var bytes: [2]u8 = [65, 66];
+        \\    bytes[2] = 67;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.ArrayLengthMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var bytes: [3]u8 = "abc";
+        \\    bytes = "xy";
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.UnknownField, test_run_sema(alloc,
+        \\struct Point { x: i32 }
+        \\fn main() {
+        \\    var p: Point = @Point{ .x = 1 };
+        \\    p.y = 2;
         \\}
     ));
 }

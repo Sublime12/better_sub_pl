@@ -110,6 +110,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     // parse fn signature
     l.expect(.id);
     const id = l.name.as_str(l.content);
+    const name_cursor = l.previous_cursor;
     var args: std.ArrayList(Arg) = .empty;
     l.eat(.id);
 
@@ -150,7 +151,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     // parse fn body
     const body = try parse_block_stmt(l, alloc);
 
-    return ProgramDecl.create_fn(id, args, body, return_type);
+    return ProgramDecl.create_fn(id, args, body, return_type, l.file_path, name_cursor, l.content);
 }
 
 fn parse_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
@@ -171,6 +172,8 @@ fn parse_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
         const stmt = parse_continue_stmt(l);
         l.eat(.semicolon);
         return stmt;
+    } else if (l.token == .return_) {
+        return parse_return_stmt(l, alloc);
     } else {
         // can be lvalue = rvalue
         // or rvalue
@@ -178,6 +181,18 @@ fn parse_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
         l.eat(.semicolon);
         return stmt;
     }
+}
+
+fn parse_return_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
+    const cursor = l.previous_cursor;
+    l.eat(.return_);
+    if (l.token == .semicolon) {
+        l.eat(.semicolon);
+        return Stmt.create_return(null, l.file_path, cursor, l.content);
+    }
+    const value = try parse_expr(l, alloc);
+    l.eat(.semicolon);
+    return Stmt.create_return(value, l.file_path, cursor, l.content);
 }
 
 fn parse_no_var_decl_stmt(l: *Lexer, alloc: Allocator) !Stmt {

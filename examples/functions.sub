@@ -1,0 +1,165 @@
+struct Packet {
+    letter: u8,
+    count: i32,
+    active: bool,
+}
+
+fn pick_char(flag: bool, first: u8, second: u8) u8 {
+    if flag {
+        return first;
+    }
+    return second;
+}
+
+fn is_enabled(code: i32) bool {
+    if code {
+        return true;
+    }
+    return false;
+}
+
+fn select_index(use_second: bool) i32 {
+    if use_second {
+        return 1;
+    }
+    return 0;
+}
+
+fn emit_if_allowed(allowed: bool, letter: u8) {
+    if allowed {
+        put_char(letter);
+        return;
+    }
+    return;
+}
+
+fn make_packet(letter: u8, count: i32, active: bool) Packet {
+    return @Packet{
+        .letter = letter,
+        .count = count,
+        .active = active,
+    };
+}
+
+fn emit_packet(packet: Packet) {
+    if packet.active {
+        if packet.count {
+            put_char(packet.letter);
+        }
+    }
+}
+
+fn make_pair(first: u8, second: u8) [2]u8 {
+    return [first, second];
+}
+
+fn emit_pair(pair: [2]u8, index: i32) {
+    put_char(pair[index]);
+}
+
+fn emit_pair_recursive(stop: bool, first: u8, second: u8) {
+    put_char(first);
+    if stop {
+        return;
+    }
+    emit_pair_recursive(true, second, 88);
+}
+
+fn forward_packet(packet: Packet) {
+    emit_packet(packet);
+}
+
+fn emit_modified_copy(packet: Packet, replacement: u8) {
+    var copy: Packet = packet;
+    copy.letter = replacement;
+    emit_packet(copy);
+}
+
+fn add(left: i32, right: i32) i32 {
+    return left + right;
+}
+
+fn sum_up_to(limit: i32) i32 {
+    var total: i32 = 0;
+    var index: i32 = 1;
+    while index <= limit {
+        total = add(total, index);
+        index = index + 1;
+    }
+    return total;
+}
+
+fn factorial(number: i32) i32 {
+    if number <= 1 {
+        return 1;
+    }
+    return number * factorial(number - 1);
+}
+
+fn main() {
+    var first_letter: u8 = pick_char(true, 65, 88);
+    put_char(first_letter);
+    put_char(pick_char(false, 88, 66));
+
+    var letters: [3]u8 = "XCY";
+    if is_enabled(1) {
+        put_char(letters[select_index(true)]);
+    }
+    if is_enabled(0) {
+        put_char(88);
+    }
+
+    emit_if_allowed(false, 88);
+    emit_if_allowed(true, 68);
+
+    var packet: Packet = make_packet(69, 2, true);
+    emit_packet(packet);
+    emit_packet(make_packet(70, 1, true));
+    emit_packet(make_packet(88, 1, false));
+
+    var pair: [2]u8 = "GH";
+    emit_pair(pair, 0);
+    emit_pair("GH", 1);
+
+    var returned_pair: [2]u8 = make_pair(73, 74);
+    put_char(returned_pair[0]);
+    emit_pair(make_pair(73, 74), 1);
+
+    put_char(pick_char(is_enabled(1), get_k(), get_x()));
+    put_char(pick_char(is_enabled(0), get_x(), pick_char(true, 76, 88)));
+
+    emit_pair_recursive(false, 77, 78);
+
+    emit_modified_copy(packet, 79);
+    forward_packet(packet);
+
+    first_letter = pick_char(false, 88, 80);
+    put_char(first_letter);
+
+    var slot: i32 = 2;
+    letters[slot] = pick_char(true, 81, 88);
+    put_char(letters[slot]);
+
+    var packets: [2]Packet = [
+        @Packet{ .letter = 88, .count = 0, .active = false },
+        @Packet{ .letter = 88, .count = 0, .active = false },
+    ];
+    var packet_index: i32 = 1;
+    packets[packet_index] = make_packet(82, 1, true);
+    forward_packet(packets[packet_index]);
+
+    put_char(65 + sum_up_to(5) + 3);
+    put_char(60 + factorial(4));
+
+    var base: u8 = 40;
+    var coerced_letter: u8 = add(base, 45);
+    put_char(coerced_letter);
+}
+
+fn get_k() u8 {
+    return 75;
+}
+
+fn get_x() u8 {
+    return 88;
+}

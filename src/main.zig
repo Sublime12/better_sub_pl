@@ -73,8 +73,16 @@ pub fn main(init: std.process.Init) !void {
     if (options.sema) {
         sema_result = sema(alloc, &ast) catch |err| {
             switch (err) {
-                SemaErr.UndeclaredVar => std.debug.print("Call to undeclared var", .{}),
-                SemaErr.CallUnknownFunction => std.debug.print("unknowns function", .{}),
+                SemaErr.UndeclaredVar => std.debug.print("Call to undeclared var\n", .{}),
+                SemaErr.CallUnknownFunction => std.debug.print("unknowns function\n", .{}),
+                SemaErr.UnknownType => std.debug.print("unknown type\n", .{}),
+                SemaErr.DuplicateType => std.debug.print("duplicate type\n", .{}),
+                SemaErr.DuplicateField => std.debug.print("duplicate field\n", .{}),
+                SemaErr.UnknownField => std.debug.print("unknown field\n", .{}),
+                SemaErr.MissingField => std.debug.print("missing field\n", .{}),
+                SemaErr.NotAStruct => std.debug.print("not a struct\n", .{}),
+                SemaErr.RecursiveStruct => std.debug.print("recursive struct\n", .{}),
+                SemaErr.TypeMismatch => std.debug.print("type mismatch\n", .{}),
                 SemaErr.OutOfMemory => return SemaErr.OutOfMemory,
             }
             return;
@@ -151,5 +159,6 @@ fn parse_args(args: []const []const u8, options: *Options) void {
 test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(lexer_pkg);
+    std.testing.refAllDecls(sema_pkg);
     std.testing.refAllDecls(codegen_pkg);
 }

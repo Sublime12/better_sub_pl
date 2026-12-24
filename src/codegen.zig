@@ -3,10 +3,14 @@ const std = @import("std");
 const ast_pkg = @import("ast.zig");
 const types_pkg = @import("type.zig");
 const sema_pkg = @import("sema.zig");
+const lexer_pkg = @import("lexer.zig");
+const parser_pkg = @import("parser.zig");
 
 const Writer = std.Io.Writer;
 const Allocator = std.mem.Allocator;
+const Lexer = lexer_pkg.Lexer;
 const Type = types_pkg.Type;
+const TypeId = types_pkg.TypeId;
 
 const Ast = ast_pkg.Ast;
 const BlockStmt = ast_pkg.BlockStmt;
@@ -16,10 +20,13 @@ const FnCallExpr = ast_pkg.FnCallExpr;
 const IfStmt = ast_pkg.IfStmt;
 const SemaResult = sema_pkg.SemaResult;
 
+const parse = parser_pkg.parse;
+const sema = sema_pkg.sema;
+
 const assert = std.debug.assert;
 const panic = std.debug.panic;
 
-pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema: SemaResult) !void {
+pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !void {
     print(
         w,
         \\.intel_syntax noprefix
@@ -51,7 +58,8 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema: SemaResult) !void {
 
     for (ast.decls.items) |decl| {
         switch (decl) {
-            .fn_decl => |fn_decl| try gen_fn(alloc, w, fn_decl, sema, &label_counter),
+            .struct_decl => {},
+            .fn_decl => |fn_decl| try gen_fn(alloc, w, fn_decl, sema_result, &label_counter),
         }
     }
 }
@@ -59,57 +67,63 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema: SemaResult) !void {
 const Var = struct {
     name: []const u8,
     offset: usize,
-    size: usize,
+    type_id: TypeId,
 
-    pub fn create(name: []const u8, offset: usize, size: usize) Var {
-        return .{ .name = name, .offset = offset, .size = size };
+    pub fn create(name: []const u8, offset: usize, type_id: TypeId) Var {
+        return .{ .name = name, .offset = offset, .type_id = type_id };
     }
 };
 
-const CodegenCtx = struct {
+const LValue = struct {
+    rbp_offset: usize,
+    type_id: TypeId,
+};
+
+const CodegenContext = struct {
     alloc: Allocator,
-    sema: SemaResult,
+    sema_result: SemaResult,
     vars: std.ArrayList(Var),
     current_offset: usize,
     label_counter: *usize,
 
-    pub fn next_label_id(self: *CodegenCtx) usize {
+    pub fn next_label_id(self: *CodegenContext) usize {
         const id = self.label_counter.*;
         self.label_counter.* += 1;
         return id;
     }
 };
 
-fn calc_block_stack_size(block: BlockStmt, sema: SemaResult) usize {
-    var total: usize = 0;
+fn calculate_block_stack_size(block: BlockStmt, sema_result: SemaResult, start_offset: usize) usize {
+    var current = start_offset;
     for (block.stmts.items) |stmt| {
         switch (stmt) {
             .declare_and_assign => |var_decl| {
-                const type_ = get_type(sema.types.items, var_decl.type_) orelse
-                    panic("type {s} not found", .{var_decl.type_});
-                total += type_.size;
+                const type_id = sema_result.resolve_type_expr(var_decl.type_) orelse
+                    panic("type {s} not found", .{var_decl.type_.as.named});
+                const type_ = sema_result.get_type(type_id);
+                current = std.mem.alignForward(usize, current + type_.size, type_.alignment);
             },
             .if_ => |if_stmt| {
-                total += calc_block_stack_size(if_stmt.if_body, sema);
+                current = calculate_block_stack_size(if_stmt.if_body, sema_result, current);
                 for (if_stmt.elseif_thens.items) |elseif_body| {
-                    total += calc_block_stack_size(elseif_body, sema);
+                    current = calculate_block_stack_size(elseif_body, sema_result, current);
                 }
                 if (if_stmt.else_then) |else_body| {
-                    total += calc_block_stack_size(else_body, sema);
+                    current = calculate_block_stack_size(else_body, sema_result, current);
                 }
             },
             .no_assign => {},
             .assign => panic("gen not implemented for assign", .{}),
         }
     }
-    return total;
+    return current;
 }
 
 fn gen_fn(
     alloc: Allocator,
     w: *Writer,
     fn_decl: FnDecl,
-    sema: SemaResult,
+    sema_result: SemaResult,
     label_counter: *usize,
 ) !void {
     print(w, "{s}:\n", .{fn_decl.fn_sign.name});
@@ -121,22 +135,22 @@ fn gen_fn(
     ;
     print(w, "{s}", .{prelude});
 
-    const raw_stack_size = calc_block_stack_size(fn_decl.body, sema);
+    const raw_stack_size = calculate_block_stack_size(fn_decl.body, sema_result, 0);
     const stack_size = std.mem.alignForward(usize, raw_stack_size, 16);
     if (stack_size > 0) {
         print(w, "  sub rsp, {}\n", .{stack_size});
     }
 
-    var ctx: CodegenCtx = .{
+    var context: CodegenContext = .{
         .alloc = alloc,
-        .sema = sema,
+        .sema_result = sema_result,
         .vars = .empty,
         .current_offset = 0,
         .label_counter = label_counter,
     };
-    defer ctx.vars.deinit(alloc);
+    defer context.vars.deinit(alloc);
 
-    try gen_block(&ctx, w, fn_decl.body);
+    try gen_block(&context, w, fn_decl.body);
 
     const teardown =
         \\  mov rsp, rbp
@@ -147,74 +161,154 @@ fn gen_fn(
     print(w, "{s}", .{teardown});
 }
 
-fn gen_block(ctx: *CodegenCtx, w: *Writer, block: BlockStmt) error{OutOfMemory}!void {
-    const saved_vars_len = ctx.vars.items.len;
-    defer ctx.vars.items.len = saved_vars_len;
+fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOfMemory}!void {
+    const saved_vars_len = context.vars.items.len;
+    defer context.vars.items.len = saved_vars_len;
 
     for (block.stmts.items) |stmt| {
         switch (stmt) {
             .declare_and_assign => |decl_assign| {
-                const type_ = get_type(ctx.sema.types.items, decl_assign.type_) orelse
-                    panic("type {s} not found", .{decl_assign.type_});
-                const new_offset = ctx.current_offset + type_.size;
+                const type_id = context.sema_result.resolve_type_expr(decl_assign.type_) orelse
+                    panic("type {s} not found", .{decl_assign.type_.as.named});
+                const type_ = context.sema_result.get_type(type_id);
+                const new_offset = std.mem.alignForward(
+                    usize,
+                    context.current_offset + type_.size,
+                    type_.alignment,
+                );
 
-                switch (decl_assign.value.as) {
-                    .arith => |arith| {
-                        print(w, "  mov {s} ptr [rbp - {}], {}\n", .{
-                            size_mov(type_.size),
-                            new_offset,
-                            arith.i32_value,
-                        });
-                    },
-                    .bool_ => |b| {
-                        const val: u8 = if (b.value) 1 else 0;
-                        print(w, "  mov {s} ptr [rbp - {}], {}\n", .{
-                            size_mov(type_.size),
-                            new_offset,
-                            val,
-                        });
-                    },
-                    .var_, .fn_call => {
-                        try gen_expr_to_eax(ctx, w, decl_assign.value);
-                        print(w, "  mov {s} ptr [rbp - {}], {s}\n", .{
-                            size_mov(type_.size),
-                            new_offset,
-                            reg_for_size(type_.size),
-                        });
-                    },
-                    .str => panic("panic with {}", .{std.meta.activeTag(decl_assign.value.as)}),
-                }
+                try gen_store_expr_at(context, w, new_offset, type_id, decl_assign.value);
 
-                ctx.current_offset = new_offset;
-                try ctx.vars.append(ctx.alloc, Var.create(decl_assign.var_, new_offset, type_.size));
+                context.current_offset = new_offset;
+                try context.vars.append(context.alloc, Var.create(decl_assign.var_, new_offset, type_id));
             },
             .no_assign => |no_assign| {
                 switch (no_assign.rvalue.as) {
-                    .fn_call => |fn_call| try gen_fn_call_expr(ctx, w, fn_call),
-                    .arith, .bool_, .str, .var_ => panic(
+                    .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call),
+                    .arith, .bool_, .str, .var_, .struct_init, .field_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(no_assign.rvalue.as)},
                     ),
                 }
             },
             .if_ => |if_stmt| {
-                try gen_if_stmt(ctx, w, if_stmt);
+                try gen_if_stmt(context, w, if_stmt);
             },
             .assign => panic("gen not implemented for assign", .{}),
         }
     }
 }
 
-fn gen_if_stmt(ctx: *CodegenCtx, w: *Writer, if_stmt: IfStmt) error{OutOfMemory}!void {
+fn gen_store_expr_at(
+    context: *CodegenContext,
+    w: *Writer,
+    destination_rbp_offset: usize,
+    destination_type_id: TypeId,
+    expr: Expr,
+) error{OutOfMemory}!void {
+    const destination_type = context.sema_result.get_type(destination_type_id);
+
+    switch (expr.as) {
+        .arith => |arith| {
+            print(w, "  mov {s} ptr [rbp - {}], {}\n", .{
+                size_mov(destination_type.size),
+                destination_rbp_offset,
+                arith.i32_value,
+            });
+        },
+        .bool_ => |bool_expr| {
+            const value: u8 = if (bool_expr.value) 1 else 0;
+            print(w, "  mov {s} ptr [rbp - {}], {}\n", .{
+                size_mov(destination_type.size),
+                destination_rbp_offset,
+                value,
+            });
+        },
+        .struct_init => |struct_init| {
+            const struct_type = destination_type.kind.struct_;
+            for (struct_init.fields.items) |field_init| {
+                const struct_field = struct_type.get_field(field_init.name) orelse
+                    panic("field {s} not found in struct {s}", .{ field_init.name, struct_type.name });
+                try gen_store_expr_at(
+                    context,
+                    w,
+                    destination_rbp_offset - struct_field.offset,
+                    struct_field.type_id,
+                    field_init.value,
+                );
+            }
+        },
+        .var_, .field_access => {
+            if (destination_type.kind == .struct_) {
+                const source = resolve_lvalue(context, expr);
+                gen_copy_bytes(w, source.rbp_offset, destination_rbp_offset, destination_type.size);
+            } else {
+                try gen_expr_to_eax(context, w, expr);
+                print(w, "  mov {s} ptr [rbp - {}], {s}\n", .{
+                    size_mov(destination_type.size),
+                    destination_rbp_offset,
+                    register_for_size(destination_type.size),
+                });
+            }
+        },
+        .fn_call => {
+            try gen_expr_to_eax(context, w, expr);
+            print(w, "  mov {s} ptr [rbp - {}], {s}\n", .{
+                size_mov(destination_type.size),
+                destination_rbp_offset,
+                register_for_size(destination_type.size),
+            });
+        },
+        .str => panic("panic with {}", .{std.meta.activeTag(expr.as)}),
+    }
+}
+
+fn gen_copy_bytes(w: *Writer, source_rbp_offset: usize, destination_rbp_offset: usize, size: usize) void {
+    var offset: usize = 0;
+    while (offset + 4 <= size) : (offset += 4) {
+        print(w, "  mov eax, dword ptr [rbp - {}]\n", .{source_rbp_offset - offset});
+        print(w, "  mov dword ptr [rbp - {}], eax\n", .{destination_rbp_offset - offset});
+    }
+    while (offset < size) : (offset += 1) {
+        print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{source_rbp_offset - offset});
+        print(w, "  mov byte ptr [rbp - {}], al\n", .{destination_rbp_offset - offset});
+    }
+}
+
+fn resolve_lvalue(context: *const CodegenContext, expr: Expr) LValue {
+    switch (expr.as) {
+        .var_ => |var_name| {
+            const var_ = get_var(context.vars.items, var_name) orelse
+                panic("var {s} not found in codegen", .{var_name});
+            return .{
+                .rbp_offset = var_.offset,
+                .type_id = var_.type_id,
+            };
+        },
+        .field_access => |field_access| {
+            const base = resolve_lvalue(context, field_access.object.*);
+            const base_type = context.sema_result.get_type(base.type_id);
+            const field = base_type.kind.struct_.get_field(field_access.field) orelse
+                panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
+            return .{
+                .rbp_offset = base.rbp_offset - field.offset,
+                .type_id = field.type_id,
+            };
+        },
+        else => panic("resolve_lvalue not implemented for {}", .{std.meta.activeTag(expr.as)}),
+    }
+}
+
+fn gen_if_stmt(context: *CodegenContext, w: *Writer, if_stmt: IfStmt) error{OutOfMemory}!void {
     assert(if_stmt.elseif_evals.items.len == if_stmt.elseif_thens.items.len);
 
-    const if_id = ctx.next_label_id();
-    const num_elseifs = if_stmt.elseif_evals.items.len;
+    const if_id = context.next_label_id();
+    const elseif_count = if_stmt.elseif_evals.items.len;
     const has_else = if_stmt.else_then != null;
 
-    try gen_expr_to_eax(ctx, w, if_stmt.if_eval);
+    try gen_expr_to_eax(context, w, if_stmt.if_eval);
     print(w, "  cmp eax, 0\n", .{});
-    if (num_elseifs > 0) {
+    if (elseif_count > 0) {
         print(w, "  je .L_elseif_{}_0\n", .{if_id});
     } else if (has_else) {
         print(w, "  je .L_else_{}\n", .{if_id});
@@ -222,26 +316,26 @@ fn gen_if_stmt(ctx: *CodegenCtx, w: *Writer, if_stmt: IfStmt) error{OutOfMemory}
         print(w, "  je .L_if_end_{}\n", .{if_id});
     }
 
-    try gen_block(ctx, w, if_stmt.if_body);
-    if (num_elseifs > 0 or has_else) {
+    try gen_block(context, w, if_stmt.if_body);
+    if (elseif_count > 0 or has_else) {
         print(w, "  jmp .L_if_end_{}\n", .{if_id});
     }
 
-    for (if_stmt.elseif_evals.items, if_stmt.elseif_thens.items, 0..) |eval, then_block, i| {
-        print(w, ".L_elseif_{}_{}:\n", .{ if_id, i });
-        try gen_expr_to_eax(ctx, w, eval);
+    for (if_stmt.elseif_evals.items, if_stmt.elseif_thens.items, 0..) |eval, then_block, index| {
+        print(w, ".L_elseif_{}_{}:\n", .{ if_id, index });
+        try gen_expr_to_eax(context, w, eval);
         print(w, "  cmp eax, 0\n", .{});
 
-        const is_last_elseif = (i + 1 == num_elseifs);
+        const is_last_elseif = (index + 1 == elseif_count);
         if (!is_last_elseif) {
-            print(w, "  je .L_elseif_{}_{}\n", .{ if_id, i + 1 });
+            print(w, "  je .L_elseif_{}_{}\n", .{ if_id, index + 1 });
         } else if (has_else) {
             print(w, "  je .L_else_{}\n", .{if_id});
         } else {
             print(w, "  je .L_if_end_{}\n", .{if_id});
         }
 
-        try gen_block(ctx, w, then_block);
+        try gen_block(context, w, then_block);
         if (!is_last_elseif or has_else) {
             print(w, "  jmp .L_if_end_{}\n", .{if_id});
         }
@@ -249,38 +343,38 @@ fn gen_if_stmt(ctx: *CodegenCtx, w: *Writer, if_stmt: IfStmt) error{OutOfMemory}
 
     if (if_stmt.else_then) |else_block| {
         print(w, ".L_else_{}:\n", .{if_id});
-        try gen_block(ctx, w, else_block);
+        try gen_block(context, w, else_block);
     }
 
     print(w, ".L_if_end_{}:\n", .{if_id});
 }
 
-fn gen_expr_to_eax(ctx: *CodegenCtx, w: *Writer, expr: Expr) error{OutOfMemory}!void {
+fn gen_expr_to_eax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOfMemory}!void {
     switch (expr.as) {
         .arith => |arith| {
             print(w, "  mov eax, {}\n", .{arith.i32_value});
         },
-        .bool_ => |b| {
-            const val: u8 = if (b.value) 1 else 0;
-            print(w, "  mov eax, {}\n", .{val});
+        .bool_ => |bool_expr| {
+            const value: u8 = if (bool_expr.value) 1 else 0;
+            print(w, "  mov eax, {}\n", .{value});
         },
-        .var_ => |var_name| {
-            const var_ = get_var(ctx.vars.items, var_name) orelse
-                panic("var {s} not found in codegen", .{var_name});
-            switch (var_.size) {
-                1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{var_.offset}),
-                4 => print(w, "  mov eax, dword ptr [rbp - {}]\n", .{var_.offset}),
-                else => panic("load not defined for size {}", .{var_.size}),
+        .var_, .field_access => {
+            const location = resolve_lvalue(context, expr);
+            const type_info = context.sema_result.get_type(location.type_id);
+            switch (type_info.size) {
+                1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{location.rbp_offset}),
+                4 => print(w, "  mov eax, dword ptr [rbp - {}]\n", .{location.rbp_offset}),
+                else => panic("load not defined for size {}", .{type_info.size}),
             }
         },
         .fn_call => |fn_call| {
-            try gen_fn_call_expr(ctx, w, fn_call);
+            try gen_fn_call_expr(context, w, fn_call);
         },
-        .str => panic("gen_expr_to_eax not implemented for str", .{}),
+        .str, .struct_init => panic("gen_expr_to_eax not implemented for {}", .{std.meta.activeTag(expr.as)}),
     }
 }
 
-fn gen_fn_call_expr(ctx: *CodegenCtx, w: *Writer, fn_call: FnCallExpr) error{OutOfMemory}!void {
+fn gen_fn_call_expr(context: *CodegenContext, w: *Writer, fn_call: FnCallExpr) error{OutOfMemory}!void {
     var offset: usize = 0;
 
     print(w, "  sub rsp, 16\n", .{});
@@ -289,15 +383,15 @@ fn gen_fn_call_expr(ctx: *CodegenCtx, w: *Writer, fn_call: FnCallExpr) error{Out
             .arith => |arith| {
                 print(w, "  mov byte ptr [rsp + {}], {}\n", .{ offset, arith.i32_value });
             },
-            .bool_ => |b| {
-                const val: u8 = if (b.value) 1 else 0;
-                print(w, "  mov byte ptr [rsp + {}], {}\n", .{ offset, val });
+            .bool_ => |bool_expr| {
+                const value: u8 = if (bool_expr.value) 1 else 0;
+                print(w, "  mov byte ptr [rsp + {}], {}\n", .{ offset, value });
             },
-            .var_, .fn_call => {
-                try gen_expr_to_eax(ctx, w, arg);
+            .var_, .field_access, .fn_call => {
+                try gen_expr_to_eax(context, w, arg);
                 print(w, "  mov byte ptr [rsp + {}], al\n", .{offset});
             },
-            .str => panic("gen_fn_call_expr not implemented for str", .{}),
+            .str, .struct_init => panic("gen_fn_call_expr not implemented for {}", .{std.meta.activeTag(arg.as)}),
         }
         offset += 4;
     }
@@ -313,7 +407,7 @@ fn size_mov(size: usize) []const u8 {
     };
 }
 
-fn reg_for_size(size: usize) []const u8 {
+fn register_for_size(size: usize) []const u8 {
     return switch (size) {
         1 => "al",
         4 => "eax",
@@ -321,22 +415,12 @@ fn reg_for_size(size: usize) []const u8 {
     };
 }
 
-fn get_type(types: []const Type, needle: []const u8) ?Type {
-    var i: usize = types.len;
-    while (i > 0) {
-        i -= 1;
-        const cur = types[i];
-        if (std.mem.eql(u8, cur.name, needle)) return cur;
-    }
-    return null;
-}
-
 fn get_var(vars: []const Var, needle: []const u8) ?Var {
-    var i: usize = vars.len;
-    while (i > 0) {
-        i -= 1;
-        const cur = vars[i];
-        if (std.mem.eql(u8, cur.name, needle)) return cur;
+    var index: usize = vars.len;
+    while (index > 0) {
+        index -= 1;
+        const current = vars[index];
+        if (std.mem.eql(u8, current.name, needle)) return current;
     }
     return null;
 }
@@ -345,16 +429,13 @@ fn print(w: *Writer, comptime fmt: []const u8, args: anytype) void {
     w.print(fmt, args) catch unreachable;
 }
 
-fn testCompileToAsm(alloc: Allocator, source: []const u8) ![]u8 {
-    const lexer_pkg = @import("lexer.zig");
-    const parser_pkg = @import("parser.zig");
-
-    var l = lexer_pkg.Lexer.init(source, "test.sub");
-    const ast = try parser_pkg.parse(&l, alloc);
-    const sema_res = try sema_pkg.sema(alloc, &ast);
+fn test_compile_to_assembly(alloc: Allocator, source: []const u8) ![]u8 {
+    var lexer = Lexer.init(source, "test.sub");
+    const ast = try parse(&lexer, alloc);
+    const sema_result = try sema(alloc, &ast);
 
     var assembly: std.Io.Writer.Allocating = .init(alloc);
-    try gen(alloc, &assembly.writer, ast, sema_res);
+    try gen(alloc, &assembly.writer, ast, sema_result);
     return assembly.toOwnedSlice();
 }
 
@@ -363,7 +444,7 @@ test "codegen simple if without else" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const asm_out = try testCompileToAsm(alloc,
+    const assembly_output = try test_compile_to_assembly(alloc,
         \\fn main() {
         \\    if true {
         \\        put_char(65);
@@ -371,10 +452,10 @@ test "codegen simple if without else" {
         \\}
     );
 
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, "  mov eax, 1\n  cmp eax, 0\n  je .L_if_end_0\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_if_end_0:\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_else_0:") == null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, "jmp .L_if_end_0") == null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, 1\n  cmp eax, 0\n  je .L_if_end_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_else_0:") == null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "jmp .L_if_end_0") == null);
 }
 
 test "codegen if elseif else" {
@@ -382,7 +463,7 @@ test "codegen if elseif else" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const asm_out = try testCompileToAsm(alloc,
+    const assembly_output = try test_compile_to_assembly(alloc,
         \\fn main() {
         \\    if false {
         \\        put_char(65);
@@ -394,12 +475,12 @@ test "codegen if elseif else" {
         \\}
     );
 
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, "  je .L_elseif_0_0\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_elseif_0_0:\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, "  je .L_else_0\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_else_0:\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, "  jmp .L_if_end_0\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_if_end_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_elseif_0_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_elseif_0_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_else_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_else_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  jmp .L_if_end_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_0:\n") != null);
 }
 
 test "codegen nested if generates unique labels" {
@@ -407,7 +488,7 @@ test "codegen nested if generates unique labels" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const asm_out = try testCompileToAsm(alloc,
+    const assembly_output = try test_compile_to_assembly(alloc,
         \\fn main() {
         \\    if true {
         \\        if false {
@@ -417,8 +498,8 @@ test "codegen nested if generates unique labels" {
         \\}
     );
 
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_if_end_0:\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_if_end_1:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_1:\n") != null);
 }
 
 test "codegen if across multiple functions and empty blocks" {
@@ -426,7 +507,7 @@ test "codegen if across multiple functions and empty blocks" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const asm_out = try testCompileToAsm(alloc,
+    const assembly_output = try test_compile_to_assembly(alloc,
         \\fn helper() {
         \\    if true {} else {}
         \\}
@@ -439,8 +520,34 @@ test "codegen if across multiple functions and empty blocks" {
         \\}
     );
 
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_else_0:\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_if_end_0:\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, "  mov eax, dword ptr [rbp - 4]\n  cmp eax, 0\n  je .L_if_end_1\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, asm_out, ".L_if_end_1:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_else_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rbp - 4]\n  cmp eax, 0\n  je .L_if_end_1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_1:\n") != null);
+}
+
+test "codegen struct init and field access" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\struct Box {
+        \\    ch: u8,
+        \\    n: i32,
+        \\}
+        \\
+        \\fn main() {
+        \\    var b: Box = @Box{ .ch = 65, .n = 1 };
+        \\    if b.n {
+        \\        put_char(b.ch);
+        \\    }
+        \\}
+    );
+
+    // Box has size 8, align 4: ch at offset 0 (rbp - 8), n at offset 4 (rbp - 4)
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 8], 65\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov dword ptr [rbp - 4], 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rbp - 4]\n  cmp eax, 0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movzx eax, byte ptr [rbp - 8]\n") != null);
 }

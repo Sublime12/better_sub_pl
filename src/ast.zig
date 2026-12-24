@@ -532,6 +532,9 @@ const StmtTag = enum {
     assign,
     no_assign,
     if_,
+    while_,
+    break_,
+    continue_,
 };
 
 //////////// Stmt structs
@@ -542,6 +545,9 @@ pub const Stmt = union(StmtTag) {
     assign: AssignStmt,
     no_assign: NoAssignStmt,
     if_: IfStmt,
+    while_: WhileStmt,
+    break_: BreakStmt,
+    continue_: ContinueStmt,
 
     pub fn create_declare_and_assign(
         var_: []const u8,
@@ -584,12 +590,38 @@ pub const Stmt = union(StmtTag) {
         } };
     }
 
+    pub fn create_while(condition: Expr, body: BlockStmt) Stmt {
+        return .{ .while_ = .{
+            .condition = condition,
+            .body = body,
+        } };
+    }
+
+    pub fn create_break(file_path: []const u8, cursor: Cursor, file_content: []const u8) Stmt {
+        return .{ .break_ = .{
+            .cursor = cursor,
+            .file_path = file_path,
+            .file_content = file_content,
+        } };
+    }
+
+    pub fn create_continue(file_path: []const u8, cursor: Cursor, file_content: []const u8) Stmt {
+        return .{ .continue_ = .{
+            .cursor = cursor,
+            .file_path = file_path,
+            .file_content = file_content,
+        } };
+    }
+
     pub fn print(self: Self, w: *Writer, indent: usize) void {
         switch (self) {
             .declare_and_assign => |assign| assign.print(w, indent),
             .no_assign => |no_assign| no_assign.print(w, indent),
             .assign => |assign| assign.print(w, indent),
             .if_ => |if_| if_.print(w, indent),
+            .while_ => |while_stmt| while_stmt.print(w, indent),
+            .break_ => |break_stmt| break_stmt.print(w, indent),
+            .continue_ => |continue_stmt| continue_stmt.print(w, indent),
         }
         w.print("\n", .{}) catch unreachable;
     }
@@ -686,6 +718,53 @@ pub const IfStmt = struct {
             print_nindent(w, indent);
             w.print("}}", .{}) catch unreachable;
         }
+    }
+};
+
+pub const WhileStmt = struct {
+    const Self = @This();
+
+    condition: Expr,
+    body: BlockStmt,
+
+    pub fn print(self: Self, w: *Writer, indent: usize) void {
+        print_nindent(w, indent);
+        w.print("while ", .{}) catch unreachable;
+        self.condition.print(w);
+        w.print(" {{\n", .{}) catch unreachable;
+        for (self.body.stmts.items) |stmt| {
+            stmt.print(w, indent + 1);
+        }
+        print_nindent(w, indent);
+        w.print("}}", .{}) catch unreachable;
+    }
+};
+
+pub const BreakStmt = struct {
+    const Self = @This();
+
+    cursor: Cursor,
+    file_path: []const u8,
+    file_content: []const u8,
+
+    pub fn print(self: Self, w: *Writer, indent: usize) void {
+        _ = self;
+        print_nindent(w, indent);
+        w.print("break;", .{}) catch unreachable;
+    }
+};
+
+pub const ContinueStmt = struct {
+    const Self = @This();
+
+    cursor: Cursor,
+    file_path: []const u8,
+    file_content: []const u8,
+
+    pub fn print(self: Self, w: *Writer, indent: usize) void {
+        _ = self;
+        print_nindent(w, indent);
+        w.print("continue;", .{}) catch unreachable;
     }
 };
 

@@ -18,6 +18,7 @@ const Expr = ast_pkg.Expr;
 const FnDecl = ast_pkg.FnDecl;
 const FnCallExpr = ast_pkg.FnCallExpr;
 const IfStmt = ast_pkg.IfStmt;
+const WhileStmt = ast_pkg.WhileStmt;
 const SemaResult = sema_pkg.SemaResult;
 
 const parse = parser_pkg.parse;
@@ -85,6 +86,7 @@ const CodegenContext = struct {
     vars: std.ArrayList(Var),
     current_offset: usize,
     label_counter: *usize,
+    loop_stack: std.ArrayList(usize),
 
     pub fn next_label_id(self: *CodegenContext) usize {
         const id = self.label_counter.*;
@@ -112,6 +114,10 @@ fn calculate_block_stack_size(block: BlockStmt, sema_result: SemaResult, start_o
                     current = calculate_block_stack_size(else_body, sema_result, current);
                 }
             },
+            .while_ => |while_stmt| {
+                current = calculate_block_stack_size(while_stmt.body, sema_result, current);
+            },
+            .break_, .continue_ => {},
             .no_assign => {},
             .assign => panic("gen not implemented for assign", .{}),
         }
@@ -147,8 +153,10 @@ fn gen_fn(
         .vars = .empty,
         .current_offset = 0,
         .label_counter = label_counter,
+        .loop_stack = .empty,
     };
     defer context.vars.deinit(alloc);
+    defer context.loop_stack.deinit(alloc);
 
     try gen_block(&context, w, fn_decl.body);
 
@@ -193,6 +201,17 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
             },
             .if_ => |if_stmt| {
                 try gen_if_stmt(context, w, if_stmt);
+            },
+            .while_ => |while_stmt| {
+                try gen_while_stmt(context, w, while_stmt);
+            },
+            .break_ => {
+                const loop_id = context.loop_stack.items[context.loop_stack.items.len - 1];
+                print(w, "  jmp .L_while_end_{}\n", .{loop_id});
+            },
+            .continue_ => {
+                const loop_id = context.loop_stack.items[context.loop_stack.items.len - 1];
+                print(w, "  jmp .L_while_start_{}\n", .{loop_id});
             },
             .assign => panic("gen not implemented for assign", .{}),
         }
@@ -450,6 +469,22 @@ fn gen_if_stmt(context: *CodegenContext, w: *Writer, if_stmt: IfStmt) error{OutO
     print(w, ".L_if_end_{}:\n", .{if_id});
 }
 
+fn gen_while_stmt(context: *CodegenContext, w: *Writer, while_stmt: WhileStmt) error{OutOfMemory}!void {
+    const while_id = context.next_label_id();
+
+    print(w, ".L_while_start_{}:\n", .{while_id});
+    try gen_expr_to_eax(context, w, while_stmt.condition);
+    print(w, "  cmp eax, 0\n", .{});
+    print(w, "  je .L_while_end_{}\n", .{while_id});
+
+    try context.loop_stack.append(context.alloc, while_id);
+    defer _ = context.loop_stack.pop();
+
+    try gen_block(context, w, while_stmt.body);
+    print(w, "  jmp .L_while_start_{}\n", .{while_id});
+    print(w, ".L_while_end_{}:\n", .{while_id});
+}
+
 fn gen_expr_to_eax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOfMemory}!void {
     switch (expr.as) {
         .arith => |arith| {
@@ -687,4 +722,56 @@ test "codegen array string init and dynamic indexing" {
     // dynamic index into i32 array -> scales by 4
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  imul rax, rax, 4\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rcx]\n") != null);
+}
+
+test "codegen while loop with break and continue" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    while true {
+        \\        if false {
+        \\            continue;
+        \\        }
+        \\        put_char(65);
+        \\        break;
+        \\    }
+        \\}
+    );
+
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_while_start_0:\n  mov eax, 1\n  cmp eax, 0\n  je .L_while_end_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_1\n  jmp .L_while_start_0\n.L_if_end_1:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  jmp .L_while_end_0\n  jmp .L_while_start_0\n.L_while_end_0:\n") != null);
+}
+
+test "codegen nested while loops jump to innermost loop" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    while true {
+        \\        while true {
+        \\            if false {
+        \\                continue;
+        \\            }
+        \\            break;
+        \\        }
+        \\        if false {
+        \\            continue;
+        \\        }
+        \\        break;
+        \\    }
+        \\}
+    );
+
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_while_start_0:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_while_start_1:\n") != null);
+    // Inner if (label 2) continues inner loop (label 1), followed by inner break to label 1
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_2\n  jmp .L_while_start_1\n.L_if_end_2:\n  jmp .L_while_end_1\n  jmp .L_while_start_1\n.L_while_end_1:\n") != null);
+    // Outer if (label 3) continues outer loop (label 0), followed by outer break to label 0
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_3\n  jmp .L_while_start_0\n.L_if_end_3:\n  jmp .L_while_end_0\n  jmp .L_while_start_0\n.L_while_end_0:\n") != null);
 }

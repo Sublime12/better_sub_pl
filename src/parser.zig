@@ -158,6 +158,16 @@ fn parse_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
         return stmt;
     } else if (l.token == .if_) {
         return parse_if_stmt(l, alloc);
+    } else if (l.token == .while_) {
+        return parse_while_stmt(l, alloc);
+    } else if (l.token == .break_) {
+        const stmt = parse_break_stmt(l);
+        l.eat(.semicolon);
+        return stmt;
+    } else if (l.token == .continue_) {
+        const stmt = parse_continue_stmt(l);
+        l.eat(.semicolon);
+        return stmt;
     } else {
         // can be lvalue = rvalue
         // or rvalue
@@ -219,6 +229,25 @@ fn parse_if_stmt(l: *Lexer, alloc: Allocator) !Stmt {
         elseif_thens,
         else_then,
     );
+}
+
+fn parse_while_stmt(l: *Lexer, alloc: Allocator) !Stmt {
+    l.eat(.while_);
+    const condition = try parse_expr(l, alloc);
+    const body = try parse_block_stmt(l, alloc);
+    return Stmt.create_while(condition, body);
+}
+
+fn parse_break_stmt(l: *Lexer) Stmt {
+    const cursor = l.previous_cursor;
+    l.eat(.break_);
+    return Stmt.create_break(l.file_path, cursor, l.content);
+}
+
+fn parse_continue_stmt(l: *Lexer) Stmt {
+    const cursor = l.previous_cursor;
+    l.eat(.continue_);
+    return Stmt.create_continue(l.file_path, cursor, l.content);
 }
 
 fn parse_block_stmt(l: *Lexer, alloc: Allocator) !BlockStmt {

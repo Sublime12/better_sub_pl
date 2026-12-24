@@ -1,0 +1,51 @@
+fn main() {
+    while false {
+        put_char(88);
+    }
+
+    var zero: i32 = 0;
+    while zero {
+        put_char(88);
+    }
+
+    while true {
+        put_char(65);
+        break;
+        put_char(88);
+    }
+
+    var flag: bool = true;
+    var skip: bool = false;
+    while flag {
+        if skip {
+            continue;
+        }
+        put_char(66);
+        if flag {
+            break;
+        }
+        put_char(88);
+    }
+
+    while true {
+        put_char(67);
+        while true {
+            put_char(68);
+            break;
+            put_char(88);
+        }
+        put_char(69);
+        break;
+        put_char(89);
+    }
+
+    var outer: u8 = 72;
+    while true {
+        var outer: u8 = 70;
+        var inner: u8 = 71;
+        put_char(outer);
+        put_char(inner);
+        break;
+    }
+    put_char(outer);
+}

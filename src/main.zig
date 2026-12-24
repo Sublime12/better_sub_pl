@@ -86,6 +86,8 @@ pub fn main(init: std.process.Init) !void {
                 SemaErr.IndexOutOfBounds => std.debug.print("index out of bounds\n", .{}),
                 SemaErr.RecursiveStruct => std.debug.print("recursive struct\n", .{}),
                 SemaErr.TypeMismatch => std.debug.print("type mismatch\n", .{}),
+                SemaErr.BreakOutsideLoop => std.debug.print("break outside loop\n", .{}),
+                SemaErr.ContinueOutsideLoop => std.debug.print("continue outside loop\n", .{}),
                 SemaErr.OutOfMemory => return SemaErr.OutOfMemory,
             }
             return;

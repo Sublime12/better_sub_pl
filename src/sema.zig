@@ -43,6 +43,8 @@ pub const SemaErr = error{
     IndexOutOfBounds,
     RecursiveStruct,
     TypeMismatch,
+    BreakOutsideLoop,
+    ContinueOutsideLoop,
 };
 
 pub const SemaResult = struct {
@@ -332,7 +334,7 @@ fn sema_fn_decl(
         _ = try result.resolve_or_create_type(alloc, return_type);
     }
 
-    try sema_block(alloc, fn_decl.body, &decl_vars, result);
+    try sema_block(alloc, fn_decl.body, &decl_vars, result, 0);
 }
 
 fn sema_block(
@@ -340,6 +342,7 @@ fn sema_block(
     block: BlockStmt,
     decl_vars: *std.ArrayList(VarInfo),
     result: *SemaResult,
+    loop_depth: usize,
 ) SemaErr!void {
     const length = decl_vars.items.len;
     defer decl_vars.items.len = length;
@@ -361,15 +364,43 @@ fn sema_block(
             },
             .if_ => |if_| {
                 try check_condition_expr(alloc, if_.if_eval, decl_vars, result);
-                try sema_block(alloc, if_.if_body, decl_vars, result);
+                try sema_block(alloc, if_.if_body, decl_vars, result, loop_depth);
 
                 for (if_.elseif_evals.items, if_.elseif_thens.items) |eval, then_block| {
                     try check_condition_expr(alloc, eval, decl_vars, result);
-                    try sema_block(alloc, then_block, decl_vars, result);
+                    try sema_block(alloc, then_block, decl_vars, result, loop_depth);
                 }
 
                 if (if_.else_then) |else_block| {
-                    try sema_block(alloc, else_block, decl_vars, result);
+                    try sema_block(alloc, else_block, decl_vars, result, loop_depth);
+                }
+            },
+            .while_ => |while_stmt| {
+                try check_condition_expr(alloc, while_stmt.condition, decl_vars, result);
+                try sema_block(alloc, while_stmt.body, decl_vars, result, loop_depth + 1);
+            },
+            .break_ => |break_stmt| {
+                if (loop_depth == 0) {
+                    print_error_line(
+                        "break statement outside of loop",
+                        .{},
+                        break_stmt.file_path,
+                        break_stmt.file_content,
+                        break_stmt.cursor,
+                    );
+                    return SemaErr.BreakOutsideLoop;
+                }
+            },
+            .continue_ => |continue_stmt| {
+                if (loop_depth == 0) {
+                    print_error_line(
+                        "continue statement outside of loop",
+                        .{},
+                        continue_stmt.file_path,
+                        continue_stmt.file_content,
+                        continue_stmt.cursor,
+                    );
+                    return SemaErr.ContinueOutsideLoop;
                 }
             },
         }
@@ -971,6 +1002,90 @@ test "sema array types, struct fields, and validation errors" {
         \\    if a {
         \\        put_char(65);
         \\    }
+        \\}
+    ));
+}
+
+test "sema while loop, break, and continue" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    _ = try test_run_sema(alloc,
+        \\fn main() {
+        \\    var flag: bool = true;
+        \\    var count: i32 = 1;
+        \\    var byte_value: u8 = 1;
+        \\    while flag {
+        \\        var scoped: u8 = 65;
+        \\        while count {
+        \\            if byte_value {
+        \\                continue;
+        \\            } else {
+        \\                break;
+        \\            }
+        \\        }
+        \\        put_char(scoped);
+        \\        break;
+        \\    }
+        \\}
+    );
+
+    try std.testing.expectError(SemaErr.UndeclaredVar, test_run_sema(alloc,
+        \\fn main() {
+        \\    while true {
+        \\        var scoped: u8 = 65;
+        \\        break;
+        \\    }
+        \\    put_char(scoped);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\struct Box { value: i32 }
+        \\fn main() {
+        \\    var box: Box = @Box{ .value = 1 };
+        \\    while box {
+        \\        break;
+        \\    }
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var values: [2]u8 = [65, 66];
+        \\    while values {
+        \\        break;
+        \\    }
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.BreakOutsideLoop, test_run_sema(alloc,
+        \\fn main() {
+        \\    break;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.ContinueOutsideLoop, test_run_sema(alloc,
+        \\fn main() {
+        \\    continue;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.BreakOutsideLoop, test_run_sema(alloc,
+        \\fn main() {
+        \\    if true {
+        \\        break;
+        \\    }
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.ContinueOutsideLoop, test_run_sema(alloc,
+        \\fn main() {
+        \\    while false {
+        \\        break;
+        \\    }
+        \\    continue;
         \\}
     ));
 }

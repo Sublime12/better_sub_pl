@@ -102,7 +102,7 @@ pub const Lexer = struct {
             }
             std.debug.print(RED_TAG ++ "^" ++ END_TAG ++ "\n", .{});
 
-            if (builtin.mode != .Debug or false)
+            if (builtin.mode != .debug or false)
                 std.process.exit(1)
             else
                 panic("", .{});

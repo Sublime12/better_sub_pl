@@ -47,6 +47,11 @@ const test_cases = [_]TestCase{
         .file_path = "examples/array_complex.sub",
         .expected_stdout = "BCFGH",
     },
+    .{
+        .name = "while loops with break, continue, nesting, and scoped vars",
+        .file_path = "examples/while_loop.sub",
+        .expected_stdout = "ABCDEFGH",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

@@ -128,7 +128,7 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .bool_op;
             },
-            .else_, .if_, .elseif, .struct_, .var_, .fn_ => |t| {
+            .else_, .if_, .elseif, .struct_, .var_, .fn_, .while_, .break_, .continue_ => |t| {
                 l.token = t;
                 l.tokenType = .keyword;
             },
@@ -334,6 +334,15 @@ pub const Lexer = struct {
             } else if (eql("struct", l.name.as_str(l.content))) {
                 l.set_token(.struct_);
                 return true;
+            } else if (eql("while", l.name.as_str(l.content))) {
+                l.set_token(.while_);
+                return true;
+            } else if (eql("break", l.name.as_str(l.content))) {
+                l.set_token(.break_);
+                return true;
+            } else if (eql("continue", l.name.as_str(l.content))) {
+                l.set_token(.continue_);
+                return true;
             } else if (eql("true", l.name.as_str(l.content))) {
                 l.set_token(.bool_);
                 l.bool_value = true;
@@ -495,6 +504,9 @@ const TokenKind = enum {
     elseif,
     else_,
     struct_,
+    while_,
+    break_,
+    continue_,
 
     // primary
     int,
@@ -538,6 +550,9 @@ const TokenKind = enum {
             .if_ => "if",
             .var_ => "var",
             .struct_ => "struct",
+            .while_ => "while",
+            .break_ => "break",
+            .continue_ => "continue",
             .int => "int",
             .float => "float",
             .bool_ => "bool",
@@ -981,6 +996,56 @@ test "lex brackets" {
 
     l.nexti();
     try expectEqual(.cbracket, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex while break continue" {
+    const source_code =
+        \\ while true { continue; break; } while_loop breaking continued
+    ;
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectStrings("while", l.name.as_str(l.content));
+    try expectEqual(.while_, l.token);
+
+    l.nexti();
+    try expectEqual(.bool_, l.token);
+    try expectEqual(true, l.bool_value);
+
+    l.nexti();
+    try expectEqual(.obrace, l.token);
+
+    l.nexti();
+    try expectStrings("continue", l.name.as_str(l.content));
+    try expectEqual(.continue_, l.token);
+
+    l.nexti();
+    try expectEqual(.semicolon, l.token);
+
+    l.nexti();
+    try expectStrings("break", l.name.as_str(l.content));
+    try expectEqual(.break_, l.token);
+
+    l.nexti();
+    try expectEqual(.semicolon, l.token);
+
+    l.nexti();
+    try expectEqual(.cbrace, l.token);
+
+    l.nexti();
+    try expectStrings("while_loop", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectStrings("breaking", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectStrings("continued", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

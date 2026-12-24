@@ -99,7 +99,7 @@ fn calculate_block_stack_size(block: BlockStmt, sema_result: SemaResult, start_o
         switch (stmt) {
             .declare_and_assign => |var_decl| {
                 const type_id = sema_result.resolve_type_expr(var_decl.type_) orelse
-                    panic("type {s} not found", .{var_decl.type_.as.named});
+                    panic("type not found in codegen", .{});
                 const type_ = sema_result.get_type(type_id);
                 current = std.mem.alignForward(usize, current + type_.size, type_.alignment);
             },
@@ -169,7 +169,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
         switch (stmt) {
             .declare_and_assign => |decl_assign| {
                 const type_id = context.sema_result.resolve_type_expr(decl_assign.type_) orelse
-                    panic("type {s} not found", .{decl_assign.type_.as.named});
+                    panic("type not found in codegen", .{});
                 const type_ = context.sema_result.get_type(type_id);
                 const new_offset = std.mem.alignForward(
                     usize,
@@ -185,7 +185,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
             .no_assign => |no_assign| {
                 switch (no_assign.rvalue.as) {
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call),
-                    .arith, .bool_, .str, .var_, .struct_init, .field_access => panic(
+                    .arith, .bool_, .str, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(no_assign.rvalue.as)},
                     ),
@@ -238,17 +238,46 @@ fn gen_store_expr_at(
                 );
             }
         },
-        .var_, .field_access => {
-            if (destination_type.kind == .struct_) {
-                const source = resolve_lvalue(context, expr);
-                gen_copy_bytes(w, source.rbp_offset, destination_rbp_offset, destination_type.size);
-            } else {
-                try gen_expr_to_eax(context, w, expr);
-                print(w, "  mov {s} ptr [rbp - {}], {s}\n", .{
-                    size_mov(destination_type.size),
-                    destination_rbp_offset,
-                    register_for_size(destination_type.size),
+        .array_init => |array_init| {
+            const array_type = destination_type.kind.array;
+            const element_type = context.sema_result.get_type(array_type.element_type_id);
+            for (array_init.elements.items, 0..) |element, index| {
+                try gen_store_expr_at(
+                    context,
+                    w,
+                    destination_rbp_offset - index * element_type.size,
+                    array_type.element_type_id,
+                    element,
+                );
+            }
+        },
+        .str => |string_bytes| {
+            assert(destination_type.kind == .array);
+            for (string_bytes, 0..) |byte_value, index| {
+                print(w, "  mov byte ptr [rbp - {}], {}\n", .{
+                    destination_rbp_offset - index,
+                    byte_value,
                 });
+            }
+        },
+        .var_, .field_access, .index_access => {
+            switch (destination_type.kind) {
+                .struct_, .array => {
+                    if (try_resolve_static_lvalue(context, expr)) |source| {
+                        gen_copy_bytes(w, source.rbp_offset, destination_rbp_offset, destination_type.size);
+                    } else {
+                        _ = try gen_lvalue_address_to_rcx(context, w, expr);
+                        gen_copy_from_rcx(w, destination_rbp_offset, destination_type.size);
+                    }
+                },
+                .primitive => {
+                    try gen_expr_to_eax(context, w, expr);
+                    print(w, "  mov {s} ptr [rbp - {}], {s}\n", .{
+                        size_mov(destination_type.size),
+                        destination_rbp_offset,
+                        register_for_size(destination_type.size),
+                    });
+                },
             }
         },
         .fn_call => {
@@ -259,7 +288,6 @@ fn gen_store_expr_at(
                 register_for_size(destination_type.size),
             });
         },
-        .str => panic("panic with {}", .{std.meta.activeTag(expr.as)}),
     }
 }
 
@@ -275,7 +303,19 @@ fn gen_copy_bytes(w: *Writer, source_rbp_offset: usize, destination_rbp_offset: 
     }
 }
 
-fn resolve_lvalue(context: *const CodegenContext, expr: Expr) LValue {
+fn gen_copy_from_rcx(w: *Writer, destination_rbp_offset: usize, size: usize) void {
+    var offset: usize = 0;
+    while (offset + 4 <= size) : (offset += 4) {
+        print(w, "  mov eax, dword ptr [rcx + {}]\n", .{offset});
+        print(w, "  mov dword ptr [rbp - {}], eax\n", .{destination_rbp_offset - offset});
+    }
+    while (offset < size) : (offset += 1) {
+        print(w, "  movzx eax, byte ptr [rcx + {}]\n", .{offset});
+        print(w, "  mov byte ptr [rbp - {}], al\n", .{destination_rbp_offset - offset});
+    }
+}
+
+fn try_resolve_static_lvalue(context: *const CodegenContext, expr: Expr) ?LValue {
     switch (expr.as) {
         .var_ => |var_name| {
             const var_ = get_var(context.vars.items, var_name) orelse
@@ -286,7 +326,7 @@ fn resolve_lvalue(context: *const CodegenContext, expr: Expr) LValue {
             };
         },
         .field_access => |field_access| {
-            const base = resolve_lvalue(context, field_access.object.*);
+            const base = try_resolve_static_lvalue(context, field_access.object.*) orelse return null;
             const base_type = context.sema_result.get_type(base.type_id);
             const field = base_type.kind.struct_.get_field(field_access.field) orelse
                 panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
@@ -295,7 +335,68 @@ fn resolve_lvalue(context: *const CodegenContext, expr: Expr) LValue {
                 .type_id = field.type_id,
             };
         },
-        else => panic("resolve_lvalue not implemented for {}", .{std.meta.activeTag(expr.as)}),
+        .index_access => |index_access| {
+            if (index_access.index.as != .arith) return null;
+            const base = try_resolve_static_lvalue(context, index_access.object.*) orelse return null;
+            const base_type = context.sema_result.get_type(base.type_id);
+            const array_type = base_type.kind.array;
+            const element_type = context.sema_result.get_type(array_type.element_type_id);
+            const constant_index: usize = @intCast(index_access.index.as.arith.i32_value);
+            return .{
+                .rbp_offset = base.rbp_offset - constant_index * element_type.size,
+                .type_id = array_type.element_type_id,
+            };
+        },
+        else => return null,
+    }
+}
+
+fn gen_lvalue_address_to_rcx(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOfMemory}!TypeId {
+    switch (expr.as) {
+        .var_ => |var_name| {
+            const var_ = get_var(context.vars.items, var_name) orelse
+                panic("var {s} not found in codegen", .{var_name});
+            print(w, "  lea rcx, [rbp - {}]\n", .{var_.offset});
+            return var_.type_id;
+        },
+        .field_access => |field_access| {
+            const base_type_id = try gen_lvalue_address_to_rcx(context, w, field_access.object.*);
+            const base_type = context.sema_result.get_type(base_type_id);
+            const field = base_type.kind.struct_.get_field(field_access.field) orelse
+                panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
+            if (field.offset > 0) {
+                print(w, "  add rcx, {}\n", .{field.offset});
+            }
+            return field.type_id;
+        },
+        .index_access => |index_access| {
+            const base_type_id = try gen_lvalue_address_to_rcx(context, w, index_access.object.*);
+            const base_type = context.sema_result.get_type(base_type_id);
+            const array_type = base_type.kind.array;
+            const element_type = context.sema_result.get_type(array_type.element_type_id);
+
+            if (index_access.index.as == .arith) {
+                const constant_index: usize = @intCast(index_access.index.as.arith.i32_value);
+                const byte_offset = constant_index * element_type.size;
+                if (byte_offset > 0) {
+                    print(w, "  add rcx, {}\n", .{byte_offset});
+                }
+            } else {
+                print(w, "  sub rsp, 16\n", .{});
+                print(w, "  mov qword ptr [rsp], rcx\n", .{});
+                try gen_expr_to_eax(context, w, index_access.index.*);
+                print(w, "  movsxd rax, eax\n", .{});
+                if (element_type.size != 1) {
+                    print(w, "  imul rax, rax, {}\n", .{element_type.size});
+                }
+                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                print(w, "  add rsp, 16\n", .{});
+                print(w, "  add rcx, rax\n", .{});
+            }
+
+            return array_type.element_type_id;
+        },
+        else => panic("gen_lvalue_address_to_rcx not implemented for {}", .{std.meta.activeTag(expr.as)}),
     }
 }
 
@@ -358,19 +459,28 @@ fn gen_expr_to_eax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
             const value: u8 = if (bool_expr.value) 1 else 0;
             print(w, "  mov eax, {}\n", .{value});
         },
-        .var_, .field_access => {
-            const location = resolve_lvalue(context, expr);
-            const type_info = context.sema_result.get_type(location.type_id);
-            switch (type_info.size) {
-                1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{location.rbp_offset}),
-                4 => print(w, "  mov eax, dword ptr [rbp - {}]\n", .{location.rbp_offset}),
-                else => panic("load not defined for size {}", .{type_info.size}),
+        .var_, .field_access, .index_access => {
+            if (try_resolve_static_lvalue(context, expr)) |location| {
+                const type_info = context.sema_result.get_type(location.type_id);
+                switch (type_info.size) {
+                    1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{location.rbp_offset}),
+                    4 => print(w, "  mov eax, dword ptr [rbp - {}]\n", .{location.rbp_offset}),
+                    else => panic("load not defined for size {}", .{type_info.size}),
+                }
+            } else {
+                const type_id = try gen_lvalue_address_to_rcx(context, w, expr);
+                const type_info = context.sema_result.get_type(type_id);
+                switch (type_info.size) {
+                    1 => print(w, "  movzx eax, byte ptr [rcx]\n", .{}),
+                    4 => print(w, "  mov eax, dword ptr [rcx]\n", .{}),
+                    else => panic("load not defined for size {}", .{type_info.size}),
+                }
             }
         },
         .fn_call => |fn_call| {
             try gen_fn_call_expr(context, w, fn_call);
         },
-        .str, .struct_init => panic("gen_expr_to_eax not implemented for {}", .{std.meta.activeTag(expr.as)}),
+        .str, .struct_init, .array_init => panic("gen_expr_to_eax not implemented for {}", .{std.meta.activeTag(expr.as)}),
     }
 }
 
@@ -387,11 +497,11 @@ fn gen_fn_call_expr(context: *CodegenContext, w: *Writer, fn_call: FnCallExpr) e
                 const value: u8 = if (bool_expr.value) 1 else 0;
                 print(w, "  mov byte ptr [rsp + {}], {}\n", .{ offset, value });
             },
-            .var_, .field_access, .fn_call => {
+            .var_, .field_access, .index_access, .fn_call => {
                 try gen_expr_to_eax(context, w, arg);
                 print(w, "  mov byte ptr [rsp + {}], al\n", .{offset});
             },
-            .str, .struct_init => panic("gen_fn_call_expr not implemented for {}", .{std.meta.activeTag(arg.as)}),
+            .str, .struct_init, .array_init => panic("gen_fn_call_expr not implemented for {}", .{std.meta.activeTag(arg.as)}),
         }
         offset += 4;
     }
@@ -550,4 +660,31 @@ test "codegen struct init and field access" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov dword ptr [rbp - 4], 1\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rbp - 4]\n  cmp eax, 0\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movzx eax, byte ptr [rbp - 8]\n") != null);
+}
+
+test "codegen array string init and dynamic indexing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var message: [2]u8 = "Hi";
+        \\    var numbers: [2]i32 = [10, 20];
+        \\    var index: i32 = 1;
+        \\    put_char(message[0]);
+        \\    if numbers[index] {
+        \\        put_char(message[index]);
+        \\    }
+        \\}
+    );
+
+    // message: [rbp - 2] = 'H' (72), [rbp - 1] = 'i' (105)
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 2], 72\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 1], 105\n") != null);
+    // static constant index message[0] -> direct [rbp - 2]
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movzx eax, byte ptr [rbp - 2]\n") != null);
+    // dynamic index into i32 array -> scales by 4
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  imul rax, rax, 4\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rcx]\n") != null);
 }

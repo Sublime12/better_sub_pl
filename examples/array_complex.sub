@@ -1,0 +1,43 @@
+struct Entry {
+    letter: u8,
+    enabled: bool,
+}
+
+struct Holder {
+    entries: [2]Entry,
+}
+
+fn main() {
+    var bytes: [3]u8 = [65, 66, 67];
+    var index: i32 = 1;
+    put_char(bytes[index]);
+
+    var copied: [3]u8 = bytes;
+    put_char(copied[2]);
+
+    var grid: [2][2]u8 = [
+        [68, 69],
+        [70, 71],
+    ];
+    var row: i32 = 1;
+    var column: u8 = 0;
+    put_char(grid[row][column]);
+
+    var selected_row: [2]u8 = grid[row];
+    put_char(selected_row[1]);
+
+    var holder: Holder = @Holder{
+        .entries = [
+            @Entry{ .letter = 72, .enabled = true },
+            @Entry{ .letter = 73, .enabled = false },
+        ],
+    };
+
+    var zero: i32 = 0;
+    if holder.entries[zero].enabled {
+        put_char(holder.entries[zero].letter);
+    }
+    if holder.entries[1].enabled {
+        put_char(holder.entries[1].letter);
+    }
+}

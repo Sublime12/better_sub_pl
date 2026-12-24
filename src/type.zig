@@ -26,9 +26,15 @@ pub const StructType = struct {
     }
 };
 
+pub const ArrayType = struct {
+    element_type_id: TypeId,
+    length: usize,
+};
+
 pub const TypeKind = union(enum) {
     primitive: PrimitiveKind,
     struct_: StructType,
+    array: ArrayType,
 };
 
 pub const Type = struct {

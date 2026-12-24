@@ -37,6 +37,16 @@ const test_cases = [_]TestCase{
         .file_path = "examples/struct_nested.sub",
         .expected_stdout = "ABCAED",
     },
+    .{
+        .name = "array byte hello world with put_char",
+        .file_path = "examples/array_hello_world.sub",
+        .expected_stdout = "Hello world",
+    },
+    .{
+        .name = "array dynamic index, 2d copy, and struct combos",
+        .file_path = "examples/array_complex.sub",
+        .expected_stdout = "BCFGH",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

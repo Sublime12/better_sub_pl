@@ -1,0 +1,14 @@
+fn main() {
+    var message: [11]u8 = "Hello world";
+    put_char(message[0]);
+    put_char(message[1]);
+    put_char(message[2]);
+    put_char(message[3]);
+    put_char(message[4]);
+    put_char(message[5]);
+    put_char(message[6]);
+    put_char(message[7]);
+    put_char(message[8]);
+    put_char(message[9]);
+    put_char(message[10]);
+}

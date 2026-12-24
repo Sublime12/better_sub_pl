@@ -39,7 +39,23 @@ fn parse_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
 }
 
 fn parse_type(l: *Lexer, alloc: Allocator) error{OutOfMemory}!TypeExpr {
-    _ = alloc;
+    if (l.token == .obracket) {
+        const cursor = l.previous_cursor;
+        l.eat(.obracket);
+        l.expect(.int);
+        const raw_length = l.integer_value.?;
+        if (raw_length < 0) {
+            panic("array length must be non-negative, found {}", .{raw_length});
+        }
+        const length: usize = @intCast(raw_length);
+        l.eat(.int);
+        l.eat(.cbracket);
+
+        const element_type = try alloc.create(TypeExpr);
+        element_type.* = try parse_type(l, alloc);
+        return TypeExpr.create_array(element_type, length, l.file_path, cursor, l.content);
+    }
+
     l.expect(.id);
     const name = l.name.as_str(l.content);
     const cursor = l.previous_cursor;
@@ -123,6 +139,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
                     panic("void return type must not be mentioned", .{});
                 }
             },
+            .array => {},
         }
         return_type = parsed_return_type;
     }
@@ -219,22 +236,40 @@ fn parse_block_stmt(l: *Lexer, alloc: Allocator) !BlockStmt {
 fn parse_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     var expr = try parse_primary_expr(l, alloc);
 
-    while (l.token == .dot) {
-        l.eat(.dot);
-        l.expect(.id);
-        const field_name = l.name.as_str(l.content);
-        const field_cursor = l.previous_cursor;
-        l.eat(.id);
+    while (l.token == .dot or l.token == .obracket) {
+        if (l.token == .dot) {
+            l.eat(.dot);
+            l.expect(.id);
+            const field_name = l.name.as_str(l.content);
+            const field_cursor = l.previous_cursor;
+            l.eat(.id);
 
-        const object_expr = try alloc.create(Expr);
-        object_expr.* = expr;
-        expr = Expr.create_field_access(
-            object_expr,
-            field_name,
-            l.file_path,
-            field_cursor,
-            l.content,
-        );
+            const object_expr = try alloc.create(Expr);
+            object_expr.* = expr;
+            expr = Expr.create_field_access(
+                object_expr,
+                field_name,
+                l.file_path,
+                field_cursor,
+                l.content,
+            );
+        } else {
+            const index_cursor = l.previous_cursor;
+            l.eat(.obracket);
+            const index_expr = try alloc.create(Expr);
+            index_expr.* = try parse_expr(l, alloc);
+            l.eat(.cbracket);
+
+            const object_expr = try alloc.create(Expr);
+            object_expr.* = expr;
+            expr = Expr.create_index_access(
+                object_expr,
+                index_expr,
+                l.file_path,
+                index_cursor,
+                l.content,
+            );
+        }
     }
 
     return expr;
@@ -257,6 +292,8 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         );
     } else if (l.token == .at) {
         return parse_struct_init_expr(l, alloc);
+    } else if (l.token == .obracket) {
+        return parse_array_init_expr(l, alloc);
     } else if (l.token == .str) {
         return parse_str(l);
     } else if (l.token == .int) {
@@ -319,6 +356,26 @@ fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     l.eat(.cbrace);
 
     return Expr.create_struct_init(type_name, fields, l.file_path, cursor, l.content);
+}
+
+fn parse_array_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    const cursor = l.previous_cursor;
+    l.eat(.obracket);
+
+    var elements: std.ArrayList(Expr) = .empty;
+    while (l.token != .cbracket) {
+        const element = try parse_expr(l, alloc);
+        try elements.append(alloc, element);
+
+        if (l.token == .comma) {
+            l.eat(.comma);
+        } else {
+            l.expect(.cbracket);
+        }
+    }
+    l.eat(.cbracket);
+
+    return Expr.create_array_init(elements, l.file_path, cursor, l.content);
 }
 
 fn parse_str(l: *Lexer) !Expr {

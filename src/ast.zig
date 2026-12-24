@@ -12,10 +12,17 @@ const assert = std.debug.assert;
 
 pub const TypeExprTag = enum {
     named,
+    array,
+};
+
+pub const ArrayTypeExpr = struct {
+    element_type: *TypeExpr,
+    length: usize,
 };
 
 pub const TypeExprAs = union(TypeExprTag) {
     named: []const u8,
+    array: ArrayTypeExpr,
 };
 
 pub const TypeExpr = struct {
@@ -40,6 +47,24 @@ pub const TypeExpr = struct {
         };
     }
 
+    pub fn create_array(
+        element_type: *TypeExpr,
+        length: usize,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) TypeExpr {
+        return .{
+            .as = .{ .array = .{
+                .element_type = element_type,
+                .length = length,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn create_builtin(name: []const u8) TypeExpr {
         return .{
             .as = .{ .named = name },
@@ -49,6 +74,10 @@ pub const TypeExpr = struct {
     pub fn print(self: Self, w: *Writer) void {
         switch (self.as) {
             .named => |name| w.print("{s}", .{name}) catch unreachable,
+            .array => |array_type| {
+                w.print("[{}]", .{array_type.length}) catch unreachable;
+                array_type.element_type.print(w);
+            },
         }
     }
 };
@@ -209,6 +238,8 @@ const ExprTag = enum {
     var_,
     struct_init,
     field_access,
+    array_init,
+    index_access,
 };
 
 pub const Expr = struct {
@@ -329,6 +360,40 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_array_init(
+        elements: std.ArrayList(Expr),
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .array_init = .{
+                .elements = elements,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
+    pub fn create_index_access(
+        object: *Expr,
+        index: *Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .index_access = .{
+                .object = object,
+                .index = index,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn print(self: Self, w: *Writer) void {
         switch (self.as) {
             .str => |str| w.print("\"{s}\"", .{str}) catch unreachable,
@@ -340,6 +405,8 @@ pub const Expr = struct {
             .bool_ => |bool_expr| w.print("{}", .{bool_expr.value}) catch unreachable,
             .struct_init => |struct_init| struct_init.print(w),
             .field_access => |field_access| field_access.print(w),
+            .array_init => |array_init| array_init.print(w),
+            .index_access => |index_access| index_access.print(w),
         }
     }
 };
@@ -354,6 +421,8 @@ pub const ExprAs = union(ExprTag) {
     var_: []const u8,
     struct_init: StructInitExpr,
     field_access: FieldAccessExpr,
+    array_init: ArrayInitExpr,
+    index_access: IndexAccessExpr,
 };
 
 const ArithTag = enum {
@@ -406,6 +475,37 @@ pub const FieldAccessExpr = struct {
     pub fn print(self: Self, w: *Writer) void {
         self.object.print(w);
         w.print(".{s}", .{self.field}) catch unreachable;
+    }
+};
+
+pub const ArrayInitExpr = struct {
+    const Self = @This();
+
+    elements: std.ArrayList(Expr),
+
+    pub fn print(self: Self, w: *Writer) void {
+        w.print("[", .{}) catch unreachable;
+        for (self.elements.items, 0..) |element, index| {
+            element.print(w);
+            if (index < self.elements.items.len - 1) {
+                w.print(", ", .{}) catch unreachable;
+            }
+        }
+        w.print("]", .{}) catch unreachable;
+    }
+};
+
+pub const IndexAccessExpr = struct {
+    const Self = @This();
+
+    object: *Expr,
+    index: *Expr,
+
+    pub fn print(self: Self, w: *Writer) void {
+        self.object.print(w);
+        w.print("[", .{}) catch unreachable;
+        self.index.print(w);
+        w.print("]", .{}) catch unreachable;
     }
 };
 

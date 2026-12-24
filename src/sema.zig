@@ -38,6 +38,9 @@ pub const SemaErr = error{
     UnknownField,
     MissingField,
     NotAStruct,
+    NotAnArray,
+    ArrayLengthMismatch,
+    IndexOutOfBounds,
     RecursiveStruct,
     TypeMismatch,
 };
@@ -60,10 +63,64 @@ pub const SemaResult = struct {
         return null;
     }
 
+    pub fn lookup_array_type(self: SemaResult, element_type_id: TypeId, length: usize) ?TypeId {
+        for (self.types.items, 0..) |type_info, index| {
+            switch (type_info.kind) {
+                .array => |array_type| {
+                    if (array_type.element_type_id == element_type_id and array_type.length == length) {
+                        return index;
+                    }
+                },
+                else => {},
+            }
+        }
+        return null;
+    }
+
     pub fn resolve_type_expr(self: SemaResult, type_expr: TypeExpr) ?TypeId {
         return switch (type_expr.as) {
             .named => |name| self.lookup_type_by_name(name),
+            .array => |array_type| {
+                const element_type_id = self.resolve_type_expr(array_type.element_type.*) orelse return null;
+                return self.lookup_array_type(element_type_id, array_type.length);
+            },
         };
+    }
+
+    pub fn resolve_or_create_type(self: *SemaResult, alloc: Allocator, type_expr: TypeExpr) SemaErr!TypeId {
+        switch (type_expr.as) {
+            .named => |name| {
+                return self.lookup_type_by_name(name) orelse {
+                    print_error_line(
+                        "unknown type: {s}",
+                        .{name},
+                        type_expr.file_path,
+                        type_expr.file_content,
+                        type_expr.cursor,
+                    );
+                    return SemaErr.UnknownType;
+                };
+            },
+            .array => |array_type| {
+                const element_type_id = try self.resolve_or_create_type(alloc, array_type.element_type.*);
+                if (self.lookup_array_type(element_type_id, array_type.length)) |existing_id| {
+                    return existing_id;
+                }
+                const element_type = self.get_type(element_type_id);
+                const array_name = try std.fmt.allocPrint(alloc, "[{}]{s}", .{ array_type.length, element_type.name });
+                const type_id = self.types.items.len;
+                try self.types.append(alloc, .{
+                    .name = array_name,
+                    .size = element_type.size * array_type.length,
+                    .alignment = element_type.alignment,
+                    .kind = .{ .array = .{
+                        .element_type_id = element_type_id,
+                        .length = array_type.length,
+                    } },
+                });
+                return type_id;
+            },
+        }
     }
 
     pub fn get_type(self: SemaResult, id: TypeId) Type {
@@ -161,6 +218,27 @@ fn find_pending_struct(pending: []const PendingStruct, type_id: TypeId) ?usize {
     return null;
 }
 
+fn resolve_type_dependencies(
+    alloc: Allocator,
+    type_expr: TypeExpr,
+    pending: []const PendingStruct,
+    states: []VisitState,
+    result: *SemaResult,
+) SemaErr!void {
+    switch (type_expr.as) {
+        .named => |name| {
+            if (result.lookup_type_by_name(name)) |type_id| {
+                if (find_pending_struct(pending, type_id)) |dependency_index| {
+                    try resolve_struct(alloc, dependency_index, pending, states, result);
+                }
+            }
+        },
+        .array => |array_type| {
+            try resolve_type_dependencies(alloc, array_type.element_type.*, pending, states, result);
+        },
+    }
+}
+
 fn resolve_struct(
     alloc: Allocator,
     index: usize,
@@ -205,20 +283,8 @@ fn resolve_struct(
             }
         }
 
-        const field_type_id = result.resolve_type_expr(field_decl.type_) orelse {
-            print_error_line(
-                "unknown type: {s}",
-                .{field_decl.type_.as.named},
-                field_decl.type_.file_path,
-                field_decl.type_.file_content,
-                field_decl.type_.cursor,
-            );
-            return SemaErr.UnknownType;
-        };
-
-        if (find_pending_struct(pending, field_type_id)) |dependency_index| {
-            try resolve_struct(alloc, dependency_index, pending, states, result);
-        }
+        try resolve_type_dependencies(alloc, field_decl.type_, pending, states, result);
+        const field_type_id = try result.resolve_or_create_type(alloc, field_decl.type_);
 
         const field_type = result.get_type(field_type_id);
         const aligned_offset = std.mem.alignForward(usize, current_offset, field_type.alignment);
@@ -249,22 +315,13 @@ fn resolve_struct(
 fn sema_fn_decl(
     alloc: Allocator,
     fn_decl: FnDecl,
-    result: *const SemaResult,
+    result: *SemaResult,
 ) SemaErr!void {
     var decl_vars: std.ArrayList(VarInfo) = .empty;
     defer decl_vars.deinit(alloc);
 
     for (fn_decl.fn_sign.args.items) |arg| {
-        const arg_type_id = result.resolve_type_expr(arg.type_) orelse {
-            print_error_line(
-                "unknown type: {s}",
-                .{arg.type_.as.named},
-                arg.type_.file_path,
-                arg.type_.file_content,
-                arg.type_.cursor,
-            );
-            return SemaErr.UnknownType;
-        };
+        const arg_type_id = try result.resolve_or_create_type(alloc, arg.type_);
         try decl_vars.append(alloc, .{
             .name = arg.name,
             .type_id = arg_type_id,
@@ -272,16 +329,7 @@ fn sema_fn_decl(
     }
 
     if (fn_decl.fn_sign.return_type) |return_type| {
-        if (result.resolve_type_expr(return_type) == null) {
-            print_error_line(
-                "unknown return type: {s}",
-                .{return_type.as.named},
-                return_type.file_path,
-                return_type.file_content,
-                return_type.cursor,
-            );
-            return SemaErr.UnknownType;
-        }
+        _ = try result.resolve_or_create_type(alloc, return_type);
     }
 
     try sema_block(alloc, fn_decl.body, &decl_vars, result);
@@ -291,7 +339,7 @@ fn sema_block(
     alloc: Allocator,
     block: BlockStmt,
     decl_vars: *std.ArrayList(VarInfo),
-    result: *const SemaResult,
+    result: *SemaResult,
 ) SemaErr!void {
     const length = decl_vars.items.len;
     defer decl_vars.items.len = length;
@@ -299,28 +347,8 @@ fn sema_block(
     for (block.stmts.items) |stmt| {
         switch (stmt) {
             .declare_and_assign => |assign| {
-                const declared_type_id = result.resolve_type_expr(assign.type_) orelse {
-                    print_error_line(
-                        "unknown type: {s}",
-                        .{assign.type_.as.named},
-                        assign.type_.file_path,
-                        assign.type_.file_content,
-                        assign.type_.cursor,
-                    );
-                    return SemaErr.UnknownType;
-                };
-
-                const rhs_type_id = try sema_expr(alloc, assign.value, decl_vars, result);
-                if (!is_assignable(declared_type_id, rhs_type_id, assign.value, result)) {
-                    print_error_line(
-                        "type mismatch in declaration of '{s}' (expected {s})",
-                        .{ assign.var_, result.get_type(declared_type_id).name },
-                        assign.value.file_path,
-                        assign.value.file_content,
-                        assign.value.cursor,
-                    );
-                    return SemaErr.TypeMismatch;
-                }
+                const declared_type_id = try result.resolve_or_create_type(alloc, assign.type_);
+                try validate_value_for_type(alloc, declared_type_id, assign.value, decl_vars, result);
 
                 try decl_vars.append(alloc, .{
                     .name = assign.var_,
@@ -348,23 +376,122 @@ fn sema_block(
     }
 }
 
+fn validate_value_for_type(
+    alloc: Allocator,
+    target_type_id: TypeId,
+    value_expr: Expr,
+    decl_vars: *std.ArrayList(VarInfo),
+    result: *SemaResult,
+) SemaErr!void {
+    const target_type = result.get_type(target_type_id);
+
+    switch (value_expr.as) {
+        .array_init => |array_init| {
+            const array_type = switch (target_type.kind) {
+                .array => |array_info| array_info,
+                else => {
+                    print_error_line(
+                        "cannot initialize non-array type '{s}' with array literal",
+                        .{target_type.name},
+                        value_expr.file_path,
+                        value_expr.file_content,
+                        value_expr.cursor,
+                    );
+                    return SemaErr.TypeMismatch;
+                },
+            };
+
+            if (array_init.elements.items.len != array_type.length) {
+                print_error_line(
+                    "array length mismatch: expected {}, found {}",
+                    .{ array_type.length, array_init.elements.items.len },
+                    value_expr.file_path,
+                    value_expr.file_content,
+                    value_expr.cursor,
+                );
+                return SemaErr.ArrayLengthMismatch;
+            }
+
+            for (array_init.elements.items) |element| {
+                try validate_value_for_type(alloc, array_type.element_type_id, element, decl_vars, result);
+            }
+            return;
+        },
+        .str => |string_bytes| {
+            switch (target_type.kind) {
+                .array => |array_type| {
+                    if (array_type.element_type_id != U8_TYPE_ID) {
+                        print_error_line(
+                            "string literal can only initialize u8 array, expected '{s}'",
+                            .{target_type.name},
+                            value_expr.file_path,
+                            value_expr.file_content,
+                            value_expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                    if (string_bytes.len != array_type.length) {
+                        print_error_line(
+                            "string length mismatch: expected {}, found {}",
+                            .{ array_type.length, string_bytes.len },
+                            value_expr.file_path,
+                            value_expr.file_content,
+                            value_expr.cursor,
+                        );
+                        return SemaErr.ArrayLengthMismatch;
+                    }
+                },
+                .struct_ => {
+                    print_error_line(
+                        "cannot initialize struct type '{s}' with string literal",
+                        .{target_type.name},
+                        value_expr.file_path,
+                        value_expr.file_content,
+                        value_expr.cursor,
+                    );
+                    return SemaErr.TypeMismatch;
+                },
+                .primitive => {},
+            }
+            return;
+        },
+        else => {},
+    }
+
+    const value_type_id = try sema_expr(alloc, value_expr, decl_vars, result);
+    if (!is_assignable(target_type_id, value_type_id, value_expr, result)) {
+        print_error_line(
+            "type mismatch (expected {s})",
+            .{target_type.name},
+            value_expr.file_path,
+            value_expr.file_content,
+            value_expr.cursor,
+        );
+        return SemaErr.TypeMismatch;
+    }
+}
+
 fn check_condition_expr(
     alloc: Allocator,
     expr: Expr,
     decl_vars: *std.ArrayList(VarInfo),
-    result: *const SemaResult,
+    result: *SemaResult,
 ) SemaErr!void {
     const condition_type_id = try sema_expr(alloc, expr, decl_vars, result);
     if (condition_type_id) |type_id| {
-        if (result.get_type(type_id).kind == .struct_) {
-            print_error_line(
-                "cannot use struct type '{s}' as condition",
-                .{result.get_type(type_id).name},
-                expr.file_path,
-                expr.file_content,
-                expr.cursor,
-            );
-            return SemaErr.TypeMismatch;
+        const condition_type = result.get_type(type_id);
+        switch (condition_type.kind) {
+            .struct_, .array => {
+                print_error_line(
+                    "cannot use type '{s}' as condition",
+                    .{condition_type.name},
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            },
+            .primitive => {},
         }
     }
 }
@@ -379,7 +506,7 @@ fn is_assignable(
     if (value_expr.as == .arith) {
         return switch (target_type.kind) {
             .primitive => |primitive| primitive == .i32 or primitive == .u8,
-            .struct_ => false,
+            .struct_, .array => false,
         };
     }
     if (value_type_id) |resolved_value_type_id| {
@@ -392,7 +519,7 @@ fn sema_expr(
     alloc: Allocator,
     expr: Expr,
     decl_vars: *std.ArrayList(VarInfo),
-    result: *const SemaResult,
+    result: *SemaResult,
 ) SemaErr!?TypeId {
     switch (expr.as) {
         .fn_call => |fn_call| {
@@ -410,7 +537,7 @@ fn sema_expr(
                 _ = try sema_expr(alloc, arg, decl_vars, result);
             }
             if (fn_sign.return_type) |return_type| {
-                return result.resolve_type_expr(return_type);
+                return try result.resolve_or_create_type(alloc, return_type);
             }
             return null;
         },
@@ -430,6 +557,12 @@ fn sema_expr(
         .arith => return I32_TYPE_ID,
         .bool_ => return BOOL_TYPE_ID,
         .str => return null,
+        .array_init => |array_init| {
+            for (array_init.elements.items) |element| {
+                _ = try sema_expr(alloc, element, decl_vars, result);
+            }
+            return null;
+        },
         .struct_init => |struct_init| {
             const type_id = result.lookup_type_by_name(struct_init.type_name) orelse {
                 print_error_line(
@@ -490,18 +623,8 @@ fn sema_expr(
                 }
                 seen[field_index] = true;
 
-                const value_type_id = try sema_expr(alloc, field_init.value, decl_vars, result);
                 const expected_type_id = struct_type.fields.items[field_index].type_id;
-                if (!is_assignable(expected_type_id, value_type_id, field_init.value, result)) {
-                    print_error_line(
-                        "type mismatch for field '{s}' of struct '{s}' (expected {s})",
-                        .{ field_init.name, struct_init.type_name, result.get_type(expected_type_id).name },
-                        field_init.value.file_path,
-                        field_init.value.file_content,
-                        field_init.value.cursor,
-                    );
-                    return SemaErr.TypeMismatch;
-                }
+                try validate_value_for_type(alloc, expected_type_id, field_init.value, decl_vars, result);
             }
 
             for (struct_type.fields.items, 0..) |struct_field, index| {
@@ -555,6 +678,64 @@ fn sema_expr(
                 return SemaErr.UnknownField;
             };
             return field.type_id;
+        },
+        .index_access => |index_access| {
+            const object_type_id = (try sema_expr(alloc, index_access.object.*, decl_vars, result)) orelse {
+                print_error_line(
+                    "cannot index into non-array value",
+                    .{},
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.NotAnArray;
+            };
+            const object_type = result.get_type(object_type_id);
+            const array_type = switch (object_type.kind) {
+                .array => |array_info| array_info,
+                else => {
+                    print_error_line(
+                        "cannot index into non-array type '{s}'",
+                        .{object_type.name},
+                        expr.file_path,
+                        expr.file_content,
+                        expr.cursor,
+                    );
+                    return SemaErr.NotAnArray;
+                },
+            };
+
+            const index_type_id = try sema_expr(alloc, index_access.index.*, decl_vars, result);
+            const is_integer_index = if (index_type_id) |resolved_index_type_id|
+                resolved_index_type_id == I32_TYPE_ID or resolved_index_type_id == U8_TYPE_ID
+            else
+                false;
+            if (!is_integer_index) {
+                print_error_line(
+                    "array index must be an integer",
+                    .{},
+                    index_access.index.file_path,
+                    index_access.index.file_content,
+                    index_access.index.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+
+            if (index_access.index.as == .arith) {
+                const constant_index = index_access.index.as.arith.i32_value;
+                if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
+                    print_error_line(
+                        "array index {} out of bounds for length {}",
+                        .{ constant_index, array_type.length },
+                        index_access.index.file_path,
+                        index_access.index.file_content,
+                        index_access.index.cursor,
+                    );
+                    return SemaErr.IndexOutOfBounds;
+                }
+            }
+
+            return array_type.element_type_id;
         },
     }
 }
@@ -709,6 +890,84 @@ test "sema rejects invalid struct definitions and uses" {
         \\struct A { x: i32 }
         \\fn main() {
         \\    var a: A = @A{ .x = 1 };
+        \\    if a {
+        \\        put_char(65);
+        \\    }
+        \\}
+    ));
+}
+
+test "sema array types, struct fields, and validation errors" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = try test_run_sema(alloc,
+        \\struct Buffer {
+        \\    data: [5]u8,
+        \\    count: i32,
+        \\}
+        \\fn main() {
+        \\    var buf: Buffer = @Buffer{ .data = "Hello", .count = 5 };
+        \\    put_char(buf.data[0]);
+        \\}
+    );
+
+    const buffer_id = result.lookup_type_by_name("Buffer").?;
+    const buffer_type = result.get_type(buffer_id);
+    try std.testing.expectEqual(@as(usize, 4), buffer_type.alignment);
+    try std.testing.expectEqual(@as(usize, 12), buffer_type.size);
+    try std.testing.expectEqual(@as(usize, 0), buffer_type.kind.struct_.get_field("data").?.offset);
+    try std.testing.expectEqual(@as(usize, 8), buffer_type.kind.struct_.get_field("count").?.offset);
+
+    try std.testing.expectError(SemaErr.RecursiveStruct, test_run_sema(alloc,
+        \\struct Bad { items: [2]Bad }
+        \\fn main() {}
+    ));
+
+    try std.testing.expectError(SemaErr.ArrayLengthMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: [3]u8 = [1, 2];
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.ArrayLengthMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var s: [5]u8 = "hi";
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: [2]i32 = "hi";
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.NotAnArray, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    put_char(x[0]);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: [2]u8 = [65, 66];
+        \\    put_char(a[2]);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: [2]u8 = [65, 66];
+        \\    var flag: bool = true;
+        \\    put_char(a[flag]);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: [2]u8 = [65, 66];
         \\    if a {
         \\        put_char(65);
         \\    }

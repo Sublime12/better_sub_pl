@@ -132,7 +132,7 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .keyword;
             },
-            .oparen, .cparen, .obrace, .cbrace => |t| {
+            .oparen, .cparen, .obrace, .cbrace, .obracket, .cbracket => |t| {
                 l.token = t;
                 l.tokenType = .paren;
             },
@@ -239,6 +239,16 @@ pub const Lexer = struct {
             '}' => {
                 l.clear_append_symbol(x);
                 l.set_token(.cbrace);
+                return true;
+            },
+            '[' => {
+                l.clear_append_symbol(x);
+                l.set_token(.obracket);
+                return true;
+            },
+            ']' => {
+                l.clear_append_symbol(x);
+                l.set_token(.cbracket);
                 return true;
             },
             '*' => {
@@ -475,6 +485,8 @@ const TokenKind = enum {
     cparen,
     obrace,
     cbrace,
+    obracket,
+    cbracket,
 
     // keywords
     var_,
@@ -518,6 +530,8 @@ const TokenKind = enum {
             .cparen => ")",
             .obrace => "{",
             .cbrace => "}",
+            .obracket => "[",
+            .cbracket => "]",
             .fn_ => "fn",
             .else_ => "else",
             .elseif => "elseif",
@@ -929,6 +943,44 @@ test "lex core keywords" {
     l.nexti();
     try expectStrings("@", l.name.as_str(l.content));
     try expectEqual(.at, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex brackets" {
+    const source_code = "[11]u8 arr[0]";
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectStrings("[", l.name.as_str(l.content));
+    try expectEqual(.obracket, l.token);
+
+    l.nexti();
+    try expectEqual(11, l.integer_value);
+    try expectEqual(.int, l.token);
+
+    l.nexti();
+    try expectStrings("]", l.name.as_str(l.content));
+    try expectEqual(.cbracket, l.token);
+
+    l.nexti();
+    try expectStrings("u8", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectStrings("arr", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectEqual(.obracket, l.token);
+
+    l.nexti();
+    try expectEqual(0, l.integer_value);
+    try expectEqual(.int, l.token);
+
+    l.nexti();
+    try expectEqual(.cbracket, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

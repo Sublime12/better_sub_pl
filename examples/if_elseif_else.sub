@@ -1,0 +1,33 @@
+fn main() {
+    if false {
+        put_char(88);
+    } elseif false {
+        put_char(89);
+    } elseif true {
+        put_char(65);
+    } else {
+        put_char(90);
+    }
+
+    if false {
+        put_char(88);
+    } elseif false {
+        put_char(89);
+    } else {
+        put_char(66);
+    }
+
+    if true {
+        put_char(67);
+    } elseif true {
+        put_char(88);
+    } else {
+        put_char(89);
+    }
+
+    if false {
+        put_char(88);
+    } elseif true {
+        put_char(68);
+    }
+}

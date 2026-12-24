@@ -32,3 +32,6 @@ jobs:
       - name: Run tests
         run:
           ./zig-out/bin/test
+      - name: Run functional tests
+        run:
+          zig build functional-test

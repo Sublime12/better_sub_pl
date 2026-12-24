@@ -150,4 +150,6 @@ fn parse_args(args: []const []const u8, options: *Options) void {
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(lexer_pkg);
+    std.testing.refAllDecls(codegen_pkg);
 }

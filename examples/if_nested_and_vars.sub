@@ -1,0 +1,29 @@
+fn main() {
+    var a: bool = true;
+    var b: bool = false;
+    var n: i32 = 42;
+    var z: u8 = 0;
+
+    if a {
+        var ch: u8 = 65;
+        if b {
+            put_char(88);
+        } else {
+            put_char(ch);
+        }
+    }
+
+    if z {
+        put_char(89);
+    } elseif n {
+        var ch: u8 = 66;
+        put_char(ch);
+    }
+
+    var outer: u8 = 67;
+    if true {
+        var outer: u8 = 68;
+        put_char(outer);
+    }
+    put_char(outer);
+}

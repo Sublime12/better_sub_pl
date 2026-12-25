@@ -1167,12 +1167,14 @@ fn gen_store_expr_at(
                 print(w, "  mov dword ptr ", .{});
                 destination.write_operand(w);
                 print(w, ", eax\n", .{});
-            } else {
+            } else if (destination_type_id == F64_TYPE_ID) {
                 const bits: u64 = @bitCast(value);
                 print(w, "  movabs rax, 0x{x}\n", .{bits});
                 print(w, "  mov qword ptr ", .{});
                 destination.write_operand(w);
                 print(w, ", rax\n", .{});
+            } else {
+                unreachable;
             }
         },
         .bool_literal => |bool_value| {
@@ -1368,8 +1370,10 @@ fn gen_store_expr_at(
                 try gen_float_expr_to_xmm0(context, w, expr, destination_type_id);
                 if (destination_type_id == F32_TYPE_ID) {
                     print(w, "  movss dword ptr ", .{});
-                } else {
+                } else if (destination_type_id == F64_TYPE_ID) {
                     print(w, "  movsd qword ptr ", .{});
+                } else {
+                    unreachable;
                 }
                 destination.write_operand(w);
                 print(w, ", xmm0\n", .{});
@@ -1425,11 +1429,13 @@ fn gen_store_expr_to_saved_address(
                 print(w, "  mov eax, 0x{x}\n", .{bits});
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
                 print(w, "  mov dword ptr [rcx + {}], eax\n", .{destination_offset});
-            } else {
+            } else if (destination_type_id == F64_TYPE_ID) {
                 const bits: u64 = @bitCast(value);
                 print(w, "  movabs rax, 0x{x}\n", .{bits});
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
                 print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
+            } else {
+                unreachable;
             }
         },
         .bool_literal => |bool_value| {
@@ -1636,8 +1642,10 @@ fn gen_store_expr_to_saved_address(
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
                 if (destination_type_id == F32_TYPE_ID) {
                     print(w, "  movss dword ptr [rcx + {}], xmm0\n", .{destination_offset});
-                } else {
+                } else if (destination_type_id == F64_TYPE_ID) {
                     print(w, "  movsd qword ptr [rcx + {}], xmm0\n", .{destination_offset});
+                } else {
+                    unreachable;
                 }
             } else {
                 try gen_expr_to_rax(context, w, expr);
@@ -2286,38 +2294,52 @@ fn gen_load_f64_bits_to_xmm1(w: *Writer, bits: u64) void {
     print(w, "  movq xmm1, rcx\n", .{});
 }
 
+fn float_sse_suffix(type_id: TypeId) []const u8 {
+    return switch (type_id) {
+        F32_TYPE_ID => "ss",
+        F64_TYPE_ID => "sd",
+        else => unreachable,
+    };
+}
+
 fn gen_float_expr_to_xmm0(
     context: *CodegenContext,
     w: *Writer,
     expr: Expr,
     target_type_id: TypeId,
 ) error{OutOfMemory}!void {
-    const is_f32 = target_type_id == F32_TYPE_ID;
+    assert(target_type_id == F32_TYPE_ID or target_type_id == F64_TYPE_ID);
     switch (expr.kind) {
         .float_literal => |value| {
-            if (is_f32) {
+            if (target_type_id == F32_TYPE_ID) {
                 const bits: u32 = @bitCast(@as(f32, @floatCast(value)));
                 print(w, "  mov eax, 0x{x}\n", .{bits});
                 print(w, "  movd xmm0, eax\n", .{});
-            } else {
+            } else if (target_type_id == F64_TYPE_ID) {
                 const bits: u64 = @bitCast(value);
                 print(w, "  movabs rax, 0x{x}\n", .{bits});
                 print(w, "  movq xmm0, rax\n", .{});
+            } else {
+                unreachable;
             }
         },
         .identifier, .field_access, .index_access, .deref => {
             if (try_resolve_static_lvalue(context, expr)) |location| {
-                if (is_f32) {
+                if (target_type_id == F32_TYPE_ID) {
                     print(w, "  movss xmm0, dword ptr [rbp - {}]\n", .{location.rbp_offset});
-                } else {
+                } else if (target_type_id == F64_TYPE_ID) {
                     print(w, "  movsd xmm0, qword ptr [rbp - {}]\n", .{location.rbp_offset});
+                } else {
+                    unreachable;
                 }
             } else {
                 _ = try gen_lvalue_address_to_rcx(context, w, expr);
-                if (is_f32) {
+                if (target_type_id == F32_TYPE_ID) {
                     print(w, "  movss xmm0, dword ptr [rcx]\n", .{});
-                } else {
+                } else if (target_type_id == F64_TYPE_ID) {
                     print(w, "  movsd xmm0, qword ptr [rcx]\n", .{});
+                } else {
+                    unreachable;
                 }
             }
         },
@@ -2343,44 +2365,52 @@ fn gen_float_expr_to_xmm0(
                 fn_call,
                 .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
             );
-            if (is_f32) {
+            if (target_type_id == F32_TYPE_ID) {
                 print(w, "  movss xmm0, dword ptr [rbp - {}]\n", .{temporary_offset});
-            } else {
+            } else if (target_type_id == F64_TYPE_ID) {
                 print(w, "  movsd xmm0, qword ptr [rbp - {}]\n", .{temporary_offset});
+            } else {
+                unreachable;
             }
         },
         .unary => |unary| {
             assert(unary.operator == .negate);
             try gen_float_expr_to_xmm0(context, w, unary.operand.*, target_type_id);
-            if (is_f32) {
+            if (target_type_id == F32_TYPE_ID) {
                 print(w, "  movd eax, xmm0\n", .{});
                 print(w, "  xor eax, 0x80000000\n", .{});
                 print(w, "  movd xmm0, eax\n", .{});
-            } else {
+            } else if (target_type_id == F64_TYPE_ID) {
                 print(w, "  movq rax, xmm0\n", .{});
                 print(w, "  movabs rcx, 0x8000000000000000\n", .{});
                 print(w, "  xor rax, rcx\n", .{});
                 print(w, "  movq xmm0, rax\n", .{});
+            } else {
+                unreachable;
             }
         },
         .binary => |binary| {
             try gen_float_expr_to_xmm0(context, w, binary.left.*, target_type_id);
             print(w, "  sub rsp, 16\n", .{});
-            if (is_f32) {
+            if (target_type_id == F32_TYPE_ID) {
                 print(w, "  movss dword ptr [rsp], xmm0\n", .{});
-            } else {
+            } else if (target_type_id == F64_TYPE_ID) {
                 print(w, "  movsd qword ptr [rsp], xmm0\n", .{});
+            } else {
+                unreachable;
             }
             try gen_float_expr_to_xmm0(context, w, binary.right.*, target_type_id);
             print(w, "  movaps xmm1, xmm0\n", .{});
-            if (is_f32) {
+            if (target_type_id == F32_TYPE_ID) {
                 print(w, "  movss xmm0, dword ptr [rsp]\n", .{});
-            } else {
+            } else if (target_type_id == F64_TYPE_ID) {
                 print(w, "  movsd xmm0, qword ptr [rsp]\n", .{});
+            } else {
+                unreachable;
             }
             print(w, "  add rsp, 16\n", .{});
 
-            const suffix: []const u8 = if (is_f32) "ss" else "sd";
+            const suffix = float_sse_suffix(target_type_id);
             switch (binary.operator) {
                 .add => print(w, "  add{s} xmm0, xmm1\n", .{suffix}),
                 .subtract => print(w, "  sub{s} xmm0, xmm1\n", .{suffix}),
@@ -2397,13 +2427,15 @@ fn gen_float_expr_to_xmm0(
                 } else if (source_type_id == F32_TYPE_ID and target_type_id == F64_TYPE_ID) {
                     try gen_float_expr_to_xmm0(context, w, cast_expr.operand.*, F32_TYPE_ID);
                     print(w, "  cvtss2sd xmm0, xmm0\n", .{});
-                } else {
+                } else if (source_type_id == F64_TYPE_ID and target_type_id == F32_TYPE_ID) {
                     try gen_float_expr_to_xmm0(context, w, cast_expr.operand.*, F64_TYPE_ID);
                     print(w, "  cvtsd2ss xmm0, xmm0\n", .{});
+                } else {
+                    unreachable;
                 }
             } else {
                 try gen_expr_to_rax(context, w, cast_expr.operand.*);
-                const suffix: []const u8 = if (is_f32) "ss" else "sd";
+                const suffix = float_sse_suffix(target_type_id);
                 if (source_type_id == U64_TYPE_ID) {
                     const label_id = context.next_label_id();
                     print(w, "  test rax, rax\n", .{});
@@ -2546,6 +2578,10 @@ fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExp
         try gen_float_expr_to_xmm0(context, w, cast_expr.operand.*, source_type_id);
         if (source_type_id == F32_TYPE_ID) {
             print(w, "  cvtss2sd xmm0, xmm0\n", .{});
+        } else if (source_type_id == F64_TYPE_ID) {
+            // Already f64 in xmm0.
+        } else {
+            unreachable;
         }
 
         if (destination_type_id == U64_TYPE_ID) {
@@ -2618,74 +2654,6 @@ fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryEx
     switch (binary.operator) {
         .and_ => {
             const label_id = context.next_label_id();
-            const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
-            const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
-            if (is_float_type(left_type_id) or is_float_type(right_type_id)) {
-                const float_type_id: TypeId = if (!is_untyped_float(binary.left.*))
-                    left_type_id
-                else if (!is_untyped_float(binary.right.*))
-                    right_type_id
-                else
-                    F64_TYPE_ID;
-                const is_f32 = float_type_id == F32_TYPE_ID;
-                const suffix: []const u8 = if (is_f32) "ss" else "sd";
-
-                try gen_float_expr_to_xmm0(context, w, binary.left.*, float_type_id);
-                print(w, "  sub rsp, 16\n", .{});
-                if (is_f32) {
-                    print(w, "  movss dword ptr [rsp], xmm0\n", .{});
-                } else {
-                    print(w, "  movsd qword ptr [rsp], xmm0\n", .{});
-                }
-                try gen_float_expr_to_xmm0(context, w, binary.right.*, float_type_id);
-                print(w, "  movaps xmm1, xmm0\n", .{});
-                if (is_f32) {
-                    print(w, "  movss xmm0, dword ptr [rsp]\n", .{});
-                } else {
-                    print(w, "  movsd xmm0, qword ptr [rsp]\n", .{});
-                }
-                print(w, "  add rsp, 16\n", .{});
-
-                switch (binary.operator) {
-                    .equal => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  sete al\n", .{});
-                        print(w, "  setnp cl\n", .{});
-                        print(w, "  and al, cl\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .not_equal => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  setne al\n", .{});
-                        print(w, "  setp cl\n", .{});
-                        print(w, "  or al, cl\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .less => {
-                        print(w, "  ucomi{s} xmm1, xmm0\n", .{suffix});
-                        print(w, "  seta al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .less_equal => {
-                        print(w, "  ucomi{s} xmm1, xmm0\n", .{suffix});
-                        print(w, "  setae al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .greater => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  seta al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .greater_equal => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  setae al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    else => panic("float binary operator {} evaluated in rax", .{binary.operator}),
-                }
-                return;
-            }
-
             try gen_expr_to_rax(context, w, binary.left.*);
             print(w, "  cmp rax, 0\n", .{});
             print(w, "  je .L_and_false_{}\n", .{label_id});
@@ -2701,74 +2669,6 @@ fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryEx
         },
         .or_ => {
             const label_id = context.next_label_id();
-            const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
-            const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
-            if (is_float_type(left_type_id) or is_float_type(right_type_id)) {
-                const float_type_id: TypeId = if (!is_untyped_float(binary.left.*))
-                    left_type_id
-                else if (!is_untyped_float(binary.right.*))
-                    right_type_id
-                else
-                    F64_TYPE_ID;
-                const is_f32 = float_type_id == F32_TYPE_ID;
-                const suffix: []const u8 = if (is_f32) "ss" else "sd";
-
-                try gen_float_expr_to_xmm0(context, w, binary.left.*, float_type_id);
-                print(w, "  sub rsp, 16\n", .{});
-                if (is_f32) {
-                    print(w, "  movss dword ptr [rsp], xmm0\n", .{});
-                } else {
-                    print(w, "  movsd qword ptr [rsp], xmm0\n", .{});
-                }
-                try gen_float_expr_to_xmm0(context, w, binary.right.*, float_type_id);
-                print(w, "  movaps xmm1, xmm0\n", .{});
-                if (is_f32) {
-                    print(w, "  movss xmm0, dword ptr [rsp]\n", .{});
-                } else {
-                    print(w, "  movsd xmm0, qword ptr [rsp]\n", .{});
-                }
-                print(w, "  add rsp, 16\n", .{});
-
-                switch (binary.operator) {
-                    .equal => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  sete al\n", .{});
-                        print(w, "  setnp cl\n", .{});
-                        print(w, "  and al, cl\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .not_equal => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  setne al\n", .{});
-                        print(w, "  setp cl\n", .{});
-                        print(w, "  or al, cl\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .less => {
-                        print(w, "  ucomi{s} xmm1, xmm0\n", .{suffix});
-                        print(w, "  seta al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .less_equal => {
-                        print(w, "  ucomi{s} xmm1, xmm0\n", .{suffix});
-                        print(w, "  setae al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .greater => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  seta al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    .greater_equal => {
-                        print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
-                        print(w, "  setae al\n", .{});
-                        print(w, "  movzx eax, al\n", .{});
-                    },
-                    else => panic("float binary operator {} evaluated in rax", .{binary.operator}),
-                }
-                return;
-            }
-
             try gen_expr_to_rax(context, w, binary.left.*);
             print(w, "  cmp rax, 0\n", .{});
             print(w, "  jne .L_or_true_{}\n", .{label_id});
@@ -2794,22 +2694,25 @@ fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryEx
             right_type_id
         else
             F64_TYPE_ID;
-        const is_f32 = float_type_id == F32_TYPE_ID;
-        const suffix: []const u8 = if (is_f32) "ss" else "sd";
+        const suffix = float_sse_suffix(float_type_id);
 
         try gen_float_expr_to_xmm0(context, w, binary.left.*, float_type_id);
         print(w, "  sub rsp, 16\n", .{});
-        if (is_f32) {
+        if (float_type_id == F32_TYPE_ID) {
             print(w, "  movss dword ptr [rsp], xmm0\n", .{});
-        } else {
+        } else if (float_type_id == F64_TYPE_ID) {
             print(w, "  movsd qword ptr [rsp], xmm0\n", .{});
+        } else {
+            unreachable;
         }
         try gen_float_expr_to_xmm0(context, w, binary.right.*, float_type_id);
         print(w, "  movaps xmm1, xmm0\n", .{});
-        if (is_f32) {
+        if (float_type_id == F32_TYPE_ID) {
             print(w, "  movss xmm0, dword ptr [rsp]\n", .{});
-        } else {
+        } else if (float_type_id == F64_TYPE_ID) {
             print(w, "  movsd xmm0, qword ptr [rsp]\n", .{});
+        } else {
+            unreachable;
         }
         print(w, "  add rsp, 16\n", .{});
 

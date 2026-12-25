@@ -14,6 +14,7 @@ Follow these naming conventions across the compiler source code and `.sub` examp
 ## Additional Guidelines
 
 - **Avoid abbreviations:** Use clear, full words for functions, variables, parameters, and types (e.g., `calculate_block_stack_size`, `register_for_size`, `destination_offset`, `field_index`, `struct_init`, `CodegenContext`) rather than cryptic shortenings (`calc_*`, `reg_*`, `dest_*`, `fidx`, `si`, `fa`, `ctx`). Only keep established language keywords and compiler phase names (`fn`, `var`, `ast`, `sema`, `gen`).
+- **Consistent terminology across concepts:** Keep domain terminology consistent across related structs, fields, and helpers instead of mixing synonyms or narrower terms (e.g., if concrete definitions are stored in `types`, name the corresponding generic and instantiated counterparts `generic_types`, `type_instantiations`, `GenericTypeTemplate`, and `TypeInstantiation` rather than `generic_structs` / `struct_instantiations`).
 
 - **Keyword collisions:** When a field, variable, or tag name collides with a Zig keyword, append a trailing underscore (`type_`, `var_`, `if_`, `struct_`, `bool_`).
 - **Stage prefixes:** Prefix compiler phase helpers with their stage name for clarity:

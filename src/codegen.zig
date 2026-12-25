@@ -13,6 +13,7 @@ const Type = types_pkg.Type;
 const TypeId = types_pkg.TypeId;
 
 const Ast = ast_pkg.Ast;
+const SourceLocation = ast_pkg.SourceLocation;
 const BlockStmt = ast_pkg.BlockStmt;
 const Expr = ast_pkg.Expr;
 const UnaryExpr = ast_pkg.UnaryExpr;
@@ -100,8 +101,16 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !voi
     for (ast.decls.items) |decl| {
         switch (decl.kind) {
             .import_decl, .struct_decl => {},
-            .fn_decl => |fn_decl| try gen_fn(alloc, w, fn_decl, sema_result, &label_counter),
+            .fn_decl => |fn_decl| {
+                if (fn_decl.signature.type_params.items.len == 0) {
+                    try gen_fn(alloc, w, fn_decl, sema_result, &label_counter);
+                }
+            },
         }
+    }
+
+    for (sema_result.monomorphized_fns.items) |fn_decl| {
+        try gen_fn(alloc, w, fn_decl, sema_result, &label_counter);
     }
 }
 
@@ -198,7 +207,12 @@ fn lookup_var_type_id(var_types: []const VarType, needle: []const u8) TypeId {
     panic("var {s} not found in stack size calculation", .{needle});
 }
 
-fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: SemaResult) TypeId {
+fn resolve_expr_type_id(
+    expr: Expr,
+    var_types: []const VarType,
+    fn_name: []const u8,
+    sema_result: SemaResult,
+) TypeId {
     return switch (expr.kind) {
         .identifier => |var_name| lookup_var_type_id(var_types, var_name),
         .int_literal => |value| if (value > std.math.maxInt(i64))
@@ -211,7 +225,7 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
         .bool_literal => BOOL_TYPE_ID,
         .unary => |unary| switch (unary.operator) {
             .negate => blk: {
-                const operand_type_id = resolve_expr_type_id(unary.operand.*, var_types, sema_result);
+                const operand_type_id = resolve_expr_type_id(unary.operand.*, var_types, fn_name, sema_result);
                 if (is_untyped_int(unary.operand.*) and operand_type_id == U64_TYPE_ID) {
                     break :blk I64_TYPE_ID;
                 }
@@ -223,11 +237,11 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             .add, .subtract, .multiply, .divide, .modulo => {
                 const left_untyped = is_untyped_int(binary.left.*) or is_untyped_float(binary.left.*);
                 const right_untyped = is_untyped_int(binary.right.*) or is_untyped_float(binary.right.*);
-                if (!left_untyped) return resolve_expr_type_id(binary.left.*, var_types, sema_result);
-                if (!right_untyped) return resolve_expr_type_id(binary.right.*, var_types, sema_result);
+                if (!left_untyped) return resolve_expr_type_id(binary.left.*, var_types, fn_name, sema_result);
+                if (!right_untyped) return resolve_expr_type_id(binary.right.*, var_types, fn_name, sema_result);
                 if (is_untyped_float(binary.left.*) or is_untyped_float(binary.right.*)) return F64_TYPE_ID;
-                const left_type_id = resolve_expr_type_id(binary.left.*, var_types, sema_result);
-                const right_type_id = resolve_expr_type_id(binary.right.*, var_types, sema_result);
+                const left_type_id = resolve_expr_type_id(binary.left.*, var_types, fn_name, sema_result);
+                const right_type_id = resolve_expr_type_id(binary.right.*, var_types, fn_name, sema_result);
                 if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
                 if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
                 return I32_TYPE_ID;
@@ -235,8 +249,9 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             else => BOOL_TYPE_ID,
         },
         .fn_call => |fn_call| {
-            const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = sema_result.resolve_fn_call_name(fn_name, expr.location, fn_call.name);
+            const fn_sign = sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             const return_type = fn_sign.return_type orelse
                 panic("void function in value expression", .{});
             return sema_result.resolve_type_expr(return_type) orelse
@@ -249,10 +264,10 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
                 panic("void syscall in value expression", .{});
             return lookup_syscall_type(sema_result, return_type);
         },
-        .struct_init => |struct_init| sema_result.lookup_type_by_name(struct_init.type_name) orelse
+        .struct_init => |struct_init| sema_result.resolve_struct_init_type_id(struct_init) orelse
             panic("struct {s} not found in codegen", .{struct_init.type_name}),
         .field_access => |field_access| {
-            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, fn_name, sema_result);
             const base_type = sema_result.get_type(base_type_id);
             return switch (base_type.kind) {
                 .struct_ => |struct_type| {
@@ -280,7 +295,7 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             };
         },
         .index_access => |index_access| {
-            const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, fn_name, sema_result);
             const base_type = sema_result.get_type(base_type_id);
             return switch (base_type.kind) {
                 .array => |array_type| array_type.element_type_id,
@@ -290,7 +305,7 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             };
         },
         .slice_expr => |slice_expr| {
-            const base_type_id = resolve_expr_type_id(slice_expr.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(slice_expr.object.*, var_types, fn_name, sema_result);
             const base_type = sema_result.get_type(base_type_id);
             return switch (base_type.kind) {
                 .array => |array_type| sema_result.lookup_slice_type(array_type.element_type_id) orelse
@@ -305,13 +320,14 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
+        .size_of => U64_TYPE_ID,
         .address_of => |address_of| {
-            const operand_type_id = resolve_expr_type_id(address_of.operand.*, var_types, sema_result);
+            const operand_type_id = resolve_expr_type_id(address_of.operand.*, var_types, fn_name, sema_result);
             return sema_result.lookup_pointer_type(operand_type_id) orelse
                 panic("pointer type not found in codegen", .{});
         },
         .deref => |deref| {
-            const operand_type_id = resolve_expr_type_id(deref.operand.*, var_types, sema_result);
+            const operand_type_id = resolve_expr_type_id(deref.operand.*, var_types, fn_name, sema_result);
             const operand_type = sema_result.get_type(operand_type_id);
             return operand_type.kind.pointer.pointee_type_id;
         },
@@ -357,8 +373,13 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
             else => BOOL_TYPE_ID,
         },
         .fn_call => |fn_call| {
-            const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = context.sema_result.resolve_fn_call_name(
+                context.fn_name,
+                expr.location,
+                fn_call.name,
+            );
+            const fn_sign = context.sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             const return_type = fn_sign.return_type orelse
                 panic("void function in value expression", .{});
             return context.sema_result.resolve_type_expr(return_type) orelse
@@ -371,7 +392,7 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
                 panic("void syscall in value expression", .{});
             return lookup_syscall_type(context.sema_result, return_type);
         },
-        .struct_init => |struct_init| context.sema_result.lookup_type_by_name(struct_init.type_name) orelse
+        .struct_init => |struct_init| context.sema_result.resolve_struct_init_type_id(struct_init) orelse
             panic("struct {s} not found in codegen", .{struct_init.type_name}),
         .field_access => |field_access| {
             const base_type_id = resolve_context_expr_type_id(context, field_access.object.*);
@@ -427,6 +448,7 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
             panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
+        .size_of => U64_TYPE_ID,
         .address_of => |address_of| {
             const operand_type_id = resolve_context_expr_type_id(context, address_of.operand.*);
             return context.sema_result.lookup_pointer_type(operand_type_id) orelse
@@ -441,17 +463,17 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
     };
 }
 
-fn is_lvalue_expr(expr: Expr, var_types: []const VarType, sema_result: SemaResult) bool {
+fn is_lvalue_expr(expr: Expr, var_types: []const VarType, fn_name: []const u8, sema_result: SemaResult) bool {
     return switch (expr.kind) {
         .identifier, .deref => true,
         .field_access => |field_access| {
-            if (!is_lvalue_expr(field_access.object.*, var_types, sema_result)) return false;
-            const object_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
+            if (!is_lvalue_expr(field_access.object.*, var_types, fn_name, sema_result)) return false;
+            const object_type_id = resolve_expr_type_id(field_access.object.*, var_types, fn_name, sema_result);
             return sema_result.get_type(object_type_id).kind == .struct_;
         },
         .index_access => |index_access| {
-            if (is_lvalue_expr(index_access.object.*, var_types, sema_result)) return true;
-            const object_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
+            if (is_lvalue_expr(index_access.object.*, var_types, fn_name, sema_result)) return true;
+            const object_type_id = resolve_expr_type_id(index_access.object.*, var_types, fn_name, sema_result);
             const kind = sema_result.get_type(object_type_id).kind;
             return kind == .pointer or kind == .slice;
         },
@@ -481,63 +503,67 @@ fn can_pass_directly_by_const_ref(
     expr: Expr,
     parameter_type_id: TypeId,
     var_types: []const VarType,
+    fn_name: []const u8,
     sema_result: SemaResult,
 ) bool {
-    if (!is_lvalue_expr(expr, var_types, sema_result)) return false;
-    return resolve_expr_type_id(expr, var_types, sema_result) == parameter_type_id;
+    if (!is_lvalue_expr(expr, var_types, fn_name, sema_result)) return false;
+    return resolve_expr_type_id(expr, var_types, fn_name, sema_result) == parameter_type_id;
 }
 
 fn calculate_slice_expr_stack_size(
     slice_expr: SliceExpr,
     var_types: []const VarType,
+    fn_name: []const u8,
     sema_result: SemaResult,
     start_offset: usize,
 ) usize {
     var current = start_offset;
-    const base_type_id = resolve_expr_type_id(slice_expr.object.*, var_types, sema_result);
+    const base_type_id = resolve_expr_type_id(slice_expr.object.*, var_types, fn_name, sema_result);
     const base_type = sema_result.get_type(base_type_id);
     switch (base_type.kind) {
         .array => {
-            if (is_lvalue_expr(slice_expr.object.*, var_types, sema_result)) {
-                current = calculate_lvalue_address_stack_size(slice_expr.object.*, var_types, sema_result, current);
+            if (is_lvalue_expr(slice_expr.object.*, var_types, fn_name, sema_result)) {
+                current = calculate_lvalue_address_stack_size(slice_expr.object.*, var_types, fn_name, sema_result, current);
             } else {
                 current = std.mem.alignForward(usize, current + base_type.size, base_type.alignment);
                 current = calculate_store_expr_stack_size(
                     slice_expr.object.*,
                     base_type_id,
                     var_types,
+                    fn_name,
                     sema_result,
                     current,
                 );
             }
         },
         .slice => {
-            current = calculate_slice_value_stack_size(slice_expr.object.*, var_types, sema_result, current);
+            current = calculate_slice_value_stack_size(slice_expr.object.*, var_types, fn_name, sema_result, current);
         },
         .pointer => {
-            current = calculate_rax_expr_stack_size(slice_expr.object.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(slice_expr.object.*, var_types, fn_name, sema_result, current);
         },
         else => {},
     }
-    current = calculate_rax_expr_stack_size(slice_expr.start.*, var_types, sema_result, current);
-    current = calculate_rax_expr_stack_size(slice_expr.end.*, var_types, sema_result, current);
+    current = calculate_rax_expr_stack_size(slice_expr.start.*, var_types, fn_name, sema_result, current);
+    current = calculate_rax_expr_stack_size(slice_expr.end.*, var_types, fn_name, sema_result, current);
     return current;
 }
 
 fn calculate_slice_value_stack_size(
     expr: Expr,
     var_types: []const VarType,
+    fn_name: []const u8,
     sema_result: SemaResult,
     start_offset: usize,
 ) usize {
-    if (is_lvalue_expr(expr, var_types, sema_result)) {
-        return calculate_lvalue_address_stack_size(expr, var_types, sema_result, start_offset);
+    if (is_lvalue_expr(expr, var_types, fn_name, sema_result)) {
+        return calculate_lvalue_address_stack_size(expr, var_types, fn_name, sema_result, start_offset);
     }
     return switch (expr.kind) {
-        .slice_expr => |slice_expr| calculate_slice_expr_stack_size(slice_expr, var_types, sema_result, start_offset),
+        .slice_expr => |slice_expr| calculate_slice_expr_stack_size(slice_expr, var_types, fn_name, sema_result, start_offset),
         .fn_call => |fn_call| {
             var current = std.mem.alignForward(usize, start_offset + 16, 8);
-            current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
+            current = calculate_fn_call_args_stack_size(fn_call, expr.location, var_types, fn_name, sema_result, current);
             return current;
         },
         else => start_offset,
@@ -547,6 +573,7 @@ fn calculate_slice_value_stack_size(
 fn calculate_lvalue_address_stack_size(
     expr: Expr,
     var_types: []const VarType,
+    fn_name: []const u8,
     sema_result: SemaResult,
     start_offset: usize,
 ) usize {
@@ -554,28 +581,28 @@ fn calculate_lvalue_address_stack_size(
     switch (expr.kind) {
         .identifier => {},
         .deref => |deref| {
-            current = calculate_rax_expr_stack_size(deref.operand.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(deref.operand.*, var_types, fn_name, sema_result, current);
         },
         .field_access => |field_access| {
-            current = calculate_lvalue_address_stack_size(field_access.object.*, var_types, sema_result, current);
+            current = calculate_lvalue_address_stack_size(field_access.object.*, var_types, fn_name, sema_result, current);
         },
         .index_access => |index_access| {
-            const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, fn_name, sema_result);
             switch (sema_result.get_type(base_type_id).kind) {
                 .pointer => {
-                    current = calculate_rax_expr_stack_size(index_access.object.*, var_types, sema_result, current);
+                    current = calculate_rax_expr_stack_size(index_access.object.*, var_types, fn_name, sema_result, current);
                     if (index_access.index.kind != .int_literal) {
-                        current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+                        current = calculate_rax_expr_stack_size(index_access.index.*, var_types, fn_name, sema_result, current);
                     }
                 },
                 .slice => {
-                    current = calculate_slice_value_stack_size(index_access.object.*, var_types, sema_result, current);
-                    current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+                    current = calculate_slice_value_stack_size(index_access.object.*, var_types, fn_name, sema_result, current);
+                    current = calculate_rax_expr_stack_size(index_access.index.*, var_types, fn_name, sema_result, current);
                 },
                 else => {
-                    current = calculate_lvalue_address_stack_size(index_access.object.*, var_types, sema_result, current);
+                    current = calculate_lvalue_address_stack_size(index_access.object.*, var_types, fn_name, sema_result, current);
                     if (index_access.index.kind != .int_literal) {
-                        current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+                        current = calculate_rax_expr_stack_size(index_access.index.*, var_types, fn_name, sema_result, current);
                     }
                 },
             }
@@ -587,19 +614,22 @@ fn calculate_lvalue_address_stack_size(
 
 fn calculate_fn_call_args_stack_size(
     fn_call: FnCallExpr,
+    call_location: SourceLocation,
     var_types: []const VarType,
+    fn_name: []const u8,
     sema_result: SemaResult,
     start_offset: usize,
 ) usize {
     var current = start_offset;
-    const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
-        panic("function {s} not found in codegen", .{fn_call.name});
+    const target_fn_name = sema_result.resolve_fn_call_name(fn_name, call_location, fn_call.name);
+    const fn_sign = sema_result.lookup_fn_by_name(target_fn_name) orelse
+        panic("function {s} not found in codegen", .{target_fn_name});
 
     for (fn_call.args.items, fn_sign.args.items) |argument_expr, parameter| {
         const parameter_type_id = sema_result.resolve_type_expr(parameter.type_) orelse
             panic("parameter type not found in codegen", .{});
-        if (can_pass_directly_by_const_ref(argument_expr, parameter_type_id, var_types, sema_result)) {
-            current = calculate_lvalue_address_stack_size(argument_expr, var_types, sema_result, current);
+        if (can_pass_directly_by_const_ref(argument_expr, parameter_type_id, var_types, fn_name, sema_result)) {
+            current = calculate_lvalue_address_stack_size(argument_expr, var_types, fn_name, sema_result, current);
         } else {
             const parameter_type = sema_result.get_type(parameter_type_id);
             current = std.mem.alignForward(usize, current + parameter_type.size, parameter_type.alignment);
@@ -607,6 +637,7 @@ fn calculate_fn_call_args_stack_size(
                 argument_expr,
                 parameter_type_id,
                 var_types,
+                fn_name,
                 sema_result,
                 current,
             );
@@ -618,58 +649,60 @@ fn calculate_fn_call_args_stack_size(
 fn calculate_rax_expr_stack_size(
     expr: Expr,
     var_types: []const VarType,
+    fn_name: []const u8,
     sema_result: SemaResult,
     start_offset: usize,
 ) usize {
     var current = start_offset;
     switch (expr.kind) {
-        .int_literal, .float_literal, .bool_literal, .string_literal, .struct_init, .array_init, .slice_expr => {},
+        .int_literal, .float_literal, .bool_literal, .string_literal, .struct_init, .array_init, .slice_expr, .size_of => {},
         .c_string_literal => |string_bytes| {
             current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
         },
         .field_access => |field_access| {
-            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, fn_name, sema_result);
             switch (sema_result.get_type(base_type_id).kind) {
                 .struct_ => {
-                    current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
+                    current = calculate_lvalue_address_stack_size(expr, var_types, fn_name, sema_result, current);
                 },
                 .slice => {
-                    current = calculate_slice_value_stack_size(field_access.object.*, var_types, sema_result, current);
+                    current = calculate_slice_value_stack_size(field_access.object.*, var_types, fn_name, sema_result, current);
                 },
                 .array => {},
                 else => {},
             }
         },
         .identifier, .index_access, .deref => {
-            current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
+            current = calculate_lvalue_address_stack_size(expr, var_types, fn_name, sema_result, current);
         },
         .address_of => |address_of| {
-            current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, sema_result, current);
+            current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, fn_name, sema_result, current);
         },
         .unary => |unary| {
-            current = calculate_rax_expr_stack_size(unary.operand.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(unary.operand.*, var_types, fn_name, sema_result, current);
         },
         .cast => |cast_expr| {
-            current = calculate_rax_expr_stack_size(cast_expr.operand.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(cast_expr.operand.*, var_types, fn_name, sema_result, current);
         },
         .binary => |binary| {
-            current = calculate_rax_expr_stack_size(binary.left.*, var_types, sema_result, current);
-            current = calculate_rax_expr_stack_size(binary.right.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(binary.left.*, var_types, fn_name, sema_result, current);
+            current = calculate_rax_expr_stack_size(binary.right.*, var_types, fn_name, sema_result, current);
         },
         .fn_call => |fn_call| {
-            const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = sema_result.resolve_fn_call_name(fn_name, expr.location, fn_call.name);
+            const fn_sign = sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             if (fn_sign.return_type) |return_type_expr| {
                 const return_type_id = sema_result.resolve_type_expr(return_type_expr) orelse
                     panic("return type not found in codegen", .{});
                 const return_type = sema_result.get_type(return_type_id);
                 current = std.mem.alignForward(usize, current + return_type.size, return_type.alignment);
             }
-            current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
+            current = calculate_fn_call_args_stack_size(fn_call, expr.location, var_types, fn_name, sema_result, current);
         },
         .syscall => |syscall_expr| {
             for (syscall_expr.args.items) |argument_expr| {
-                current = calculate_rax_expr_stack_size(argument_expr, var_types, sema_result, current);
+                current = calculate_rax_expr_stack_size(argument_expr, var_types, fn_name, sema_result, current);
             }
         },
     }
@@ -680,13 +713,14 @@ fn calculate_store_expr_stack_size(
     expr: Expr,
     destination_type_id: TypeId,
     var_types: []const VarType,
+    fn_name: []const u8,
     sema_result: SemaResult,
     start_offset: usize,
 ) usize {
     var current = start_offset;
     const destination_type = sema_result.get_type(destination_type_id);
     switch (expr.kind) {
-        .int_literal, .float_literal, .bool_literal => {},
+        .int_literal, .float_literal, .bool_literal, .size_of => {},
         .string_literal => |string_bytes| {
             if (destination_type.kind == .slice) {
                 current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
@@ -704,6 +738,7 @@ fn calculate_store_expr_stack_size(
                     field_init.value,
                     struct_field.type_id,
                     var_types,
+                    fn_name,
                     sema_result,
                     current,
                 );
@@ -717,6 +752,7 @@ fn calculate_store_expr_stack_size(
                             element,
                             array_type.element_type_id,
                             var_types,
+                            fn_name,
                             sema_result,
                             current,
                         );
@@ -733,6 +769,7 @@ fn calculate_store_expr_stack_size(
                             element,
                             slice_type.element_type_id,
                             var_types,
+                            fn_name,
                             sema_result,
                             current,
                         );
@@ -742,33 +779,34 @@ fn calculate_store_expr_stack_size(
             }
         },
         .slice_expr => |slice_expr| {
-            current = calculate_slice_expr_stack_size(slice_expr, var_types, sema_result, current);
+            current = calculate_slice_expr_stack_size(slice_expr, var_types, fn_name, sema_result, current);
         },
         .field_access => |field_access| {
-            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, fn_name, sema_result);
             switch (sema_result.get_type(base_type_id).kind) {
                 .struct_ => {
-                    current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
+                    current = calculate_lvalue_address_stack_size(expr, var_types, fn_name, sema_result, current);
                 },
                 .slice => {
-                    current = calculate_slice_value_stack_size(field_access.object.*, var_types, sema_result, current);
+                    current = calculate_slice_value_stack_size(field_access.object.*, var_types, fn_name, sema_result, current);
                 },
                 .array => {},
                 else => {},
             }
         },
         .identifier, .index_access, .deref => {
-            current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
+            current = calculate_lvalue_address_stack_size(expr, var_types, fn_name, sema_result, current);
         },
         .address_of => |address_of| {
-            current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, sema_result, current);
+            current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, fn_name, sema_result, current);
         },
         .unary, .binary, .cast, .syscall => {
-            current = calculate_rax_expr_stack_size(expr, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(expr, var_types, fn_name, sema_result, current);
         },
         .fn_call => |fn_call| {
-            const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = sema_result.resolve_fn_call_name(fn_name, expr.location, fn_call.name);
+            const fn_sign = sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             const callee_return_type_id = if (fn_sign.return_type) |return_type_expr|
                 sema_result.resolve_type_expr(return_type_expr) orelse
                     panic("return type not found in codegen", .{})
@@ -776,12 +814,12 @@ fn calculate_store_expr_stack_size(
                 panic("void function called in store expression", .{});
             const callee_return_type = sema_result.get_type(callee_return_type_id);
             if (callee_return_type_id == destination_type_id) {
-                current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
+                current = calculate_fn_call_args_stack_size(fn_call, expr.location, var_types, fn_name, sema_result, current);
             } else if (destination_type.kind == .slice and callee_return_type.kind == .array) {
                 current = std.mem.alignForward(usize, current + callee_return_type.size, callee_return_type.alignment);
-                current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
+                current = calculate_fn_call_args_stack_size(fn_call, expr.location, var_types, fn_name, sema_result, current);
             } else {
-                current = calculate_rax_expr_stack_size(expr, var_types, sema_result, current);
+                current = calculate_rax_expr_stack_size(expr, var_types, fn_name, sema_result, current);
             }
         },
     }
@@ -792,6 +830,7 @@ fn calculate_block_stack_size(
     alloc: Allocator,
     block: BlockStmt,
     var_types: *std.ArrayList(VarType),
+    fn_name: []const u8,
     sema_result: SemaResult,
     return_type_id: ?TypeId,
     start_offset: usize,
@@ -812,6 +851,7 @@ fn calculate_block_stack_size(
                         value_expr,
                         type_id,
                         var_types.items,
+                        fn_name,
                         sema_result,
                         current,
                     );
@@ -819,21 +859,23 @@ fn calculate_block_stack_size(
                 try var_types.append(alloc, .{ .name = var_decl.name, .type_id = type_id });
             },
             .if_ => |if_stmt| {
-                current = calculate_rax_expr_stack_size(if_stmt.condition, var_types.items, sema_result, current);
+                current = calculate_rax_expr_stack_size(if_stmt.condition, var_types.items, fn_name, sema_result, current);
                 current = try calculate_block_stack_size(
                     alloc,
                     if_stmt.then_body,
                     var_types,
+                    fn_name,
                     sema_result,
                     return_type_id,
                     current,
                 );
                 for (if_stmt.else_if_branches.items) |branch| {
-                    current = calculate_rax_expr_stack_size(branch.condition, var_types.items, sema_result, current);
+                    current = calculate_rax_expr_stack_size(branch.condition, var_types.items, fn_name, sema_result, current);
                     current = try calculate_block_stack_size(
                         alloc,
                         branch.body,
                         var_types,
+                        fn_name,
                         sema_result,
                         return_type_id,
                         current,
@@ -844,6 +886,7 @@ fn calculate_block_stack_size(
                         alloc,
                         else_body,
                         var_types,
+                        fn_name,
                         sema_result,
                         return_type_id,
                         current,
@@ -858,17 +901,19 @@ fn calculate_block_stack_size(
                         value,
                         resolved_return_type_id,
                         var_types.items,
+                        fn_name,
                         sema_result,
                         current,
                     );
                 }
             },
             .while_ => |while_stmt| {
-                current = calculate_rax_expr_stack_size(while_stmt.condition, var_types.items, sema_result, current);
+                current = calculate_rax_expr_stack_size(while_stmt.condition, var_types.items, fn_name, sema_result, current);
                 current = try calculate_block_stack_size(
                     alloc,
                     while_stmt.body,
                     var_types,
+                    fn_name,
                     sema_result,
                     return_type_id,
                     current,
@@ -878,24 +923,25 @@ fn calculate_block_stack_size(
             .expr_stmt => |expr| {
                 switch (expr.kind) {
                     .fn_call => |fn_call| {
-                        current = calculate_fn_call_args_stack_size(fn_call, var_types.items, sema_result, current);
+                        current = calculate_fn_call_args_stack_size(fn_call, expr.location, var_types.items, fn_name, sema_result, current);
                     },
                     .slice_expr => |slice_expr| {
-                        current = calculate_slice_expr_stack_size(slice_expr, var_types.items, sema_result, current);
+                        current = calculate_slice_expr_stack_size(slice_expr, var_types.items, fn_name, sema_result, current);
                     },
                     .unary, .binary, .cast, .syscall, .address_of, .deref => {
-                        current = calculate_rax_expr_stack_size(expr, var_types.items, sema_result, current);
+                        current = calculate_rax_expr_stack_size(expr, var_types.items, fn_name, sema_result, current);
                     },
                     else => {},
                 }
             },
             .assign => |assign| {
-                current = calculate_lvalue_address_stack_size(assign.lvalue, var_types.items, sema_result, current);
-                const target_type_id = resolve_expr_type_id(assign.lvalue, var_types.items, sema_result);
+                current = calculate_lvalue_address_stack_size(assign.lvalue, var_types.items, fn_name, sema_result, current);
+                const target_type_id = resolve_expr_type_id(assign.lvalue, var_types.items, fn_name, sema_result);
                 current = calculate_store_expr_stack_size(
                     assign.rvalue,
                     target_type_id,
                     var_types.items,
+                    fn_name,
                     sema_result,
                     current,
                 );
@@ -943,6 +989,7 @@ fn gen_fn(
         alloc,
         fn_decl.body,
         &var_types,
+        fn_decl.signature.name,
         sema_result,
         return_type_id,
         initial_offset,
@@ -1031,7 +1078,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
             },
             .expr_stmt => |expr| {
                 switch (expr.kind) {
-                    .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, null),
+                    .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, expr.location, null),
                     .slice_expr => |slice_expr| try gen_slice_expr_to_rax_rdx(context, w, slice_expr),
                     .syscall => try gen_expr_to_rax(context, w, expr),
                     .unary, .binary, .cast, .address_of, .deref => {
@@ -1042,7 +1089,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                             try gen_expr_to_rax(context, w, expr);
                         }
                     },
-                    .int_literal, .float_literal, .bool_literal, .string_literal, .c_string_literal, .identifier, .struct_init, .field_access, .array_init, .index_access => panic(
+                    .int_literal, .float_literal, .bool_literal, .string_literal, .c_string_literal, .identifier, .struct_init, .field_access, .array_init, .index_access, .size_of => panic(
                         "panic with {}",
                         .{std.meta.activeTag(expr.kind)},
                     ),
@@ -1333,8 +1380,13 @@ fn gen_store_expr_at(
             }
         },
         .fn_call => |fn_call| {
-            const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = context.sema_result.resolve_fn_call_name(
+                context.fn_name,
+                expr.location,
+                fn_call.name,
+            );
+            const fn_sign = context.sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             const callee_return_type_id = if (fn_sign.return_type) |return_type|
                 context.sema_result.resolve_type_expr(return_type) orelse
                     panic("return type not found in codegen", .{})
@@ -1342,7 +1394,7 @@ fn gen_store_expr_at(
                 panic("void function called in store expression", .{});
             const callee_return_type = context.sema_result.get_type(callee_return_type_id);
             if (callee_return_type_id == destination_type_id) {
-                try gen_fn_call_expr(context, w, fn_call, .{ .stack_location = destination });
+                try gen_fn_call_expr(context, w, fn_call, expr.location, .{ .stack_location = destination });
             } else if (destination_type.kind == .slice and callee_return_type.kind == .array) {
                 const temp_offset = std.mem.alignForward(
                     usize,
@@ -1354,6 +1406,7 @@ fn gen_store_expr_at(
                     context,
                     w,
                     fn_call,
+                    expr.location,
                     .{ .stack_location = StackLocation.rbp_minus(temp_offset) },
                 );
                 print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
@@ -1365,7 +1418,7 @@ fn gen_store_expr_at(
                 print(w, ", {s}\n", .{register_for_size(destination_type.size)});
             }
         },
-        .unary, .binary, .cast, .syscall, .address_of => {
+        .unary, .binary, .cast, .size_of, .syscall, .address_of => {
             if (is_float_type(destination_type_id)) {
                 try gen_float_expr_to_xmm0(context, w, expr, destination_type_id);
                 if (destination_type_id == F32_TYPE_ID) {
@@ -1601,8 +1654,13 @@ fn gen_store_expr_to_saved_address(
             }
         },
         .fn_call => |fn_call| {
-            const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = context.sema_result.resolve_fn_call_name(
+                context.fn_name,
+                expr.location,
+                fn_call.name,
+            );
+            const fn_sign = context.sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             const callee_return_type_id = if (fn_sign.return_type) |return_type|
                 context.sema_result.resolve_type_expr(return_type) orelse
                     panic("return type not found in codegen", .{})
@@ -1610,7 +1668,7 @@ fn gen_store_expr_to_saved_address(
                 panic("void function called in store expression", .{});
             const callee_return_type = context.sema_result.get_type(callee_return_type_id);
             if (callee_return_type_id == destination_type_id) {
-                try gen_fn_call_expr(context, w, fn_call, .{ .saved_pointer = destination_offset });
+                try gen_fn_call_expr(context, w, fn_call, expr.location, .{ .saved_pointer = destination_offset });
             } else if (destination_type.kind == .slice and callee_return_type.kind == .array) {
                 const temp_offset = std.mem.alignForward(
                     usize,
@@ -1622,6 +1680,7 @@ fn gen_store_expr_to_saved_address(
                     context,
                     w,
                     fn_call,
+                    expr.location,
                     .{ .stack_location = StackLocation.rbp_minus(temp_offset) },
                 );
                 print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
@@ -1636,7 +1695,7 @@ fn gen_store_expr_to_saved_address(
                 });
             }
         },
-        .unary, .binary, .cast, .syscall, .address_of => {
+        .unary, .binary, .cast, .size_of, .syscall, .address_of => {
             if (is_float_type(destination_type_id)) {
                 try gen_float_expr_to_xmm0(context, w, expr, destination_type_id);
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
@@ -1978,6 +2037,7 @@ fn gen_slice_to_rax_rdx(context: *CodegenContext, w: *Writer, expr: Expr) error{
                 context,
                 w,
                 fn_call,
+                expr.location,
                 .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
             );
             print(w, "  mov rax, qword ptr [rbp - {}]\n", .{temporary_offset});
@@ -2250,8 +2310,13 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
             print(w, "  mov rax, rcx\n", .{});
         },
         .fn_call => |fn_call| {
-            const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = context.sema_result.resolve_fn_call_name(
+                context.fn_name,
+                expr.location,
+                fn_call.name,
+            );
+            const fn_sign = context.sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             const return_type_id = if (fn_sign.return_type) |return_type|
                 context.sema_result.resolve_type_expr(return_type) orelse
                     panic("return type not found in codegen", .{})
@@ -2269,6 +2334,7 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
                 context,
                 w,
                 fn_call,
+                expr.location,
                 .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
             );
             gen_load_type_from_rbp_to_rax(w, temporary_offset, return_type_id, context.sema_result);
@@ -2278,6 +2344,12 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         },
         .cast => |cast_expr| {
             try gen_cast_expr_to_rax(context, w, cast_expr);
+        },
+        .size_of => |size_of_expr| {
+            const target_type_id = context.sema_result.resolve_type_expr(size_of_expr.target_type) orelse
+                panic("@size_of target type not found in codegen", .{});
+            const target_type = context.sema_result.get_type(target_type_id);
+            gen_load_immediate_to_rax(w, @intCast(target_type.size));
         },
         .syscall => |syscall_expr| {
             try gen_syscall_expr_to_rax(context, w, syscall_expr);
@@ -2344,8 +2416,13 @@ fn gen_float_expr_to_xmm0(
             }
         },
         .fn_call => |fn_call| {
-            const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
-                panic("function {s} not found in codegen", .{fn_call.name});
+            const target_fn_name = context.sema_result.resolve_fn_call_name(
+                context.fn_name,
+                expr.location,
+                fn_call.name,
+            );
+            const fn_sign = context.sema_result.lookup_fn_by_name(target_fn_name) orelse
+                panic("function {s} not found in codegen", .{target_fn_name});
             const return_type_id = if (fn_sign.return_type) |return_type|
                 context.sema_result.resolve_type_expr(return_type) orelse
                     panic("return type not found in codegen", .{})
@@ -2363,6 +2440,7 @@ fn gen_float_expr_to_xmm0(
                 context,
                 w,
                 fn_call,
+                expr.location,
                 .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
             );
             if (target_type_id == F32_TYPE_ID) {
@@ -2844,10 +2922,16 @@ fn gen_fn_call_expr(
     context: *CodegenContext,
     w: *Writer,
     fn_call: FnCallExpr,
+    call_location: SourceLocation,
     return_destination: ?ReturnDestination,
 ) error{OutOfMemory}!void {
-    const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
-        panic("function {s} not found in codegen", .{fn_call.name});
+    const target_fn_name = context.sema_result.resolve_fn_call_name(
+        context.fn_name,
+        call_location,
+        fn_call.name,
+    );
+    const fn_sign = context.sema_result.lookup_fn_by_name(target_fn_name) orelse
+        panic("function {s} not found in codegen", .{target_fn_name});
 
     const argument_stack_size = std.mem.alignForward(usize, fn_sign.args.items.len * 8, 16);
 
@@ -2915,7 +2999,7 @@ fn gen_fn_call_expr(
         }
     }
 
-    print(w, "  call {s}\n", .{fn_call.name});
+    print(w, "  call {s}\n", .{target_fn_name});
     if (total_stack_allocation > 0) {
         print(w, "  add rsp, {}\n", .{total_stack_allocation});
     }
@@ -2958,7 +3042,7 @@ fn print(w: *Writer, comptime fmt: []const u8, args: anytype) void {
 fn test_compile_to_assembly(alloc: Allocator, source: []const u8) ![]u8 {
     var lexer = Lexer.init(source, "test.sub");
     const ast = try parse(&lexer, alloc);
-    const sema_result = try sema(alloc, &ast);
+    const sema_result = try sema(alloc, ast);
 
     var assembly: std.Io.Writer.Allocating = .init(alloc);
     try gen(alloc, &assembly.writer, ast, sema_result);
@@ -3562,4 +3646,40 @@ test "codegen floating-point primitives (f32, f64) SSE2 arithmetic, comparisons,
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mulsd xmm0, xmm1\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cvttsd2si rax, xmm0\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  ucomiss xmm0, xmm1\n") != null);
+}
+
+test "codegen generics monomorphization and @size_of" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\struct Pair<A, B> {
+        \\    first: A,
+        \\    second: B,
+        \\}
+        \\fn swap<T>(a: *T, b: *T) {
+        \\    var tmp: T = a.*;
+        \\    a.* = b.*;
+        \\    b.* = tmp;
+        \\}
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    var y: i32 = 2;
+        \\    swap(&x, &y);
+        \\    var fx: f64 = 1.5;
+        \\    var fy: f64 = 2.5;
+        \\    swap(&fx, &fy);
+        \\    var sz: u64 = @size_of(Pair<u8, i64>);
+        \\    if sz == 16 and x == 2 and fx == 2.5 {
+        \\        #exit(0);
+        \\    }
+        \\}
+    );
+
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "swap__L_i32_R:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "swap__L_f64_R:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  call swap__L_i32_R\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  call swap__L_f64_R\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 16\n") != null);
 }

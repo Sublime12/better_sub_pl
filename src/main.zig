@@ -68,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
     var sema_result: ?SemaResult = null;
 
     if (options.sema) {
-        sema_result = sema(alloc, &ast) catch |err| {
+        sema_result = sema(alloc, ast) catch |err| {
             switch (err) {
                 SemaErr.UndeclaredVar => std.debug.print("Call to undeclared var\n", .{}),
                 SemaErr.CallUnknownFunction => std.debug.print("unknowns function\n", .{}),
@@ -93,6 +93,8 @@ pub fn main(init: std.process.Init) !void {
                 SemaErr.AssignToImmutable => std.debug.print("cannot assign to immutable variable\n", .{}),
                 SemaErr.ArgumentCountMismatch => std.debug.print("argument count mismatch\n", .{}),
                 SemaErr.DuplicateFunction => std.debug.print("duplicate function\n", .{}),
+                SemaErr.TypeArgCountMismatch => std.debug.print("generic type argument count mismatch\n", .{}),
+                SemaErr.TypeInferenceFailed => std.debug.print("failed to infer generic type argument\n", .{}),
                 SemaErr.OutOfMemory => return SemaErr.OutOfMemory,
             }
             std.process.exit(1);

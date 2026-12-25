@@ -1,0 +1,91 @@
+struct Point2D {
+    x: f32,
+    y: f64,
+}
+
+fn add_f32(a: f32, b: f32) f32 {
+    return a + b;
+}
+
+fn scale_f64(value: f64, factor: f64) f64 {
+    return value * factor;
+}
+
+fn bump_f32(ptr: *f32) {
+    ptr.* = ptr.* + 0.5;
+}
+
+fn bump_f64(ptr: *f64) {
+    ptr.* = ptr.* - 1.25;
+}
+
+fn main() {
+    // A: f32 arithmetic, negation, comparisons, function calls
+    var a: f32 = 1.5;
+    var b: f32 = 2.25;
+    var sum_f32: f32 = add_f32(a, b);
+    var neg_a: f32 = -a;
+    if sum_f32 == 3.75 and (b - a) == 0.75 and (a * 2.0) == 3.0 and (3.0 / a) == 2.0 and neg_a == -1.5 and neg_a < 0.0 and sum_f32 >= 3.75 and a <= b {
+        #write(1, c"A", 1);
+    }
+
+    // B: f64 arithmetic, precision, negation, comparisons
+    var x: f64 = 1000000000.5;
+    var y: f64 = 0.5;
+    var diff: f64 = x - y;
+    var scaled: f64 = scale_f64(-3.5, 2.0);
+    if diff == 1000000000.0 and scaled == -7.0 and (-scaled) == 7.0 and (7.5 / 2.5) == 3.0 and diff > 0.0 {
+        #write(1, c"B", 1);
+    }
+
+    // C: IEEE-754 NaN comparison semantics
+    var zero: f64 = 0.0;
+    var nan_val: f64 = zero / zero;
+    var nan_eq: bool = nan_val == nan_val;
+    var nan_neq: bool = nan_val != nan_val;
+    var nan_lt: bool = nan_val < 0.0;
+    var nan_le: bool = nan_val <= 0.0;
+    var nan_gt: bool = nan_val > 0.0;
+    var nan_ge: bool = nan_val >= 0.0;
+    if !nan_eq and nan_neq and !nan_lt and !nan_le and !nan_gt and !nan_ge {
+        #write(1, c"C", 1);
+    }
+
+    // D: structs, arrays, slices, and pointers with f32/f64
+    var pt: Point2D = @Point2D{ .x = 1.25, .y = 4.5 };
+    bump_f32(&pt.x);
+    bump_f64(&pt.y);
+
+    var arr_f32: [3]f32 = [0.5, 1.5, 2.5];
+    var arr_f64: [2]f64 = [-2.0, 8.0];
+    var slice_f32: []f32 = @slice(arr_f32, 1, 3);
+    var slice_f64: []f64 = arr_f64;
+    slice_f32[0] = 5.5;
+    if pt.x == 1.75 and pt.y == 3.25 and arr_f32[1] == 5.5 and slice_f32[1] == 2.5 and slice_f64[0] == -2.0 and slice_f64[1] == 8.0 {
+        #write(1, c"D", 1);
+    }
+
+    // E: @cast float <-> float and int -> float (including high-bit u64)
+    var widened: f64 = @cast(f64, sum_f32);
+    var narrowed: f32 = @cast(f32, widened);
+    var from_i8: f32 = @cast(f32, @cast(i8, -42));
+    var from_u32: f64 = @cast(f64, @cast(u32, 3000000000));
+    var big_u64: u64 = 10000000000000000000;
+    var from_u64: f64 = @cast(f64, big_u64);
+    if widened == 3.75 and narrowed == 3.75 and from_i8 == -42.0 and from_u32 == 3000000000.0 and from_u64 > 9000000000000000000.0 {
+        #write(1, c"E", 1);
+    }
+
+    // F: @cast float -> int truncates toward zero (C convention)
+    var pos_trunc: i32 = @cast(i32, 3.7);
+    var neg_trunc: i32 = @cast(i32, -3.7);
+    var u8_max_trunc: u8 = @cast(u8, 255.9);
+    var u8_neg_zero: u8 = @cast(u8, -0.5);
+    var i8_min_trunc: i8 = @cast(i8, -128.9);
+    var f32_val: f32 = -9.9;
+    var from_f32: i32 = @cast(i32, f32_val);
+    var u64_from_high_f64: u64 = @cast(u64, 10000000000000000000.0);
+    if pos_trunc == 3 and neg_trunc == -3 and u8_max_trunc == 255 and u8_neg_zero == 0 and i8_min_trunc == -128 and from_f32 == -9 and u64_from_high_f64 == 10000000000000000000 {
+        #write(1, c"F", 1);
+    }
+}

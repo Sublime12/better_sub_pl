@@ -274,6 +274,7 @@ pub const BlockStmt = struct {
 
 pub const ExprKind = union(enum) {
     int_literal: i128,
+    float_literal: f64,
     bool_literal: bool,
     string_literal: []const u8,
     c_string_literal: []const u8,
@@ -302,6 +303,13 @@ pub const Expr = struct {
         return .{
             .location = location,
             .kind = .{ .int_literal = value },
+        };
+    }
+
+    pub fn create_float(value: f64, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .float_literal = value },
         };
     }
 
@@ -459,6 +467,7 @@ pub const Expr = struct {
     pub fn print(self: Self, writer: *Writer) Writer.Error!void {
         switch (self.kind) {
             .int_literal => |value| try writer.print("{}", .{value}),
+            .float_literal => |value| try writer.print("{d}", .{value}),
             .bool_literal => |value| try writer.print("{}", .{value}),
             .string_literal => |value| try writer.print("\"{s}\"", .{value}),
             .c_string_literal => |value| try writer.print("c\"{s}\"", .{value}),

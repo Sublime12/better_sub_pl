@@ -189,6 +189,39 @@ const test_cases = [_]TestCase{
         .expected_stderr = "invalid cast\n",
         .expected_exit_code = 1,
     },
+    .{
+        .name = "floating-point primitives f32 and f64 arithmetic, NaN comparisons, aggregates, and casts",
+        .file_path = "examples/floats.sub",
+        .expected_stdout = "ABCDEF",
+    },
+    .{
+        .name = "runtime @cast check fails on NaN to i32",
+        .file_path = "examples/cast_nan_to_int.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime @cast check fails on +inf to i64",
+        .file_path = "examples/cast_inf_to_int.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime @cast check fails on f64 256.0 overflow to u8",
+        .file_path = "examples/cast_float_overflow_u8.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime @cast check fails on negative f64 to u64",
+        .file_path = "examples/cast_neg_float_to_u64.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

@@ -33,6 +33,8 @@ pub const I8_TYPE_ID: TypeId = 5;
 pub const U16_TYPE_ID: TypeId = 6;
 pub const I16_TYPE_ID: TypeId = 7;
 pub const U32_TYPE_ID: TypeId = 8;
+pub const F32_TYPE_ID: TypeId = 9;
+pub const F64_TYPE_ID: TypeId = 10;
 
 pub const SyscallType = enum {
     i32,
@@ -701,6 +703,15 @@ fn validate_value_for_type(
         else => {},
     }
 
+    if (is_untyped_float(value_expr)) {
+        _ = try sema_expr(alloc, value_expr, decl_vars, result);
+        if (!is_float_type(target_type_id)) {
+            print_error_line("type mismatch (expected {s})", .{target_type.name}, value_expr.location);
+            return SemaErr.TypeMismatch;
+        }
+        return;
+    }
+
     if (is_untyped_int(value_expr)) {
         _ = try sema_expr(alloc, value_expr, decl_vars, result);
         if (!is_integer_type(target_type_id)) {
@@ -767,6 +778,11 @@ pub fn is_integer_type(type_id: ?TypeId) bool {
     return is_signed_integer_type(type_id) or is_unsigned_integer_type(type_id);
 }
 
+pub fn is_float_type(type_id: ?TypeId) bool {
+    const resolved_type_id = type_id orelse return false;
+    return resolved_type_id == F32_TYPE_ID or resolved_type_id == F64_TYPE_ID;
+}
+
 pub fn integer_bit_width(type_id: TypeId) u8 {
     return switch (type_id) {
         I8_TYPE_ID, U8_TYPE_ID => 8,
@@ -783,6 +799,18 @@ pub fn is_untyped_int(expr: Expr) bool {
         .unary => |unary| unary.operator == .negate and is_untyped_int(unary.operand.*),
         .binary => |binary| switch (binary.operator) {
             .add, .subtract, .multiply, .divide, .modulo => is_untyped_int(binary.left.*) and is_untyped_int(binary.right.*),
+            else => false,
+        },
+        else => false,
+    };
+}
+
+pub fn is_untyped_float(expr: Expr) bool {
+    return switch (expr.kind) {
+        .float_literal => true,
+        .unary => |unary| unary.operator == .negate and is_untyped_float(unary.operand.*),
+        .binary => |binary| switch (binary.operator) {
+            .add, .subtract, .multiply, .divide => is_untyped_float(binary.left.*) and is_untyped_float(binary.right.*),
             else => false,
         },
         else => false,
@@ -869,6 +897,47 @@ fn resolve_strict_integer_pair(
     return left_type_id.?;
 }
 
+fn resolve_strict_float_pair(
+    left_expr: Expr,
+    left_type_id: ?TypeId,
+    right_expr: Expr,
+    right_type_id: ?TypeId,
+    operator_expr: Expr,
+) SemaErr!TypeId {
+    const left_untyped = is_untyped_float(left_expr);
+    const right_untyped = is_untyped_float(right_expr);
+
+    if (left_untyped and right_untyped) {
+        return F64_TYPE_ID;
+    }
+
+    if (!left_untyped and right_untyped) {
+        if (!is_float_type(left_type_id)) {
+            print_error_line("float operator requires matching float operands", .{}, operator_expr.location);
+            return SemaErr.TypeMismatch;
+        }
+        return left_type_id.?;
+    }
+
+    if (left_untyped and !right_untyped) {
+        if (!is_float_type(right_type_id)) {
+            print_error_line("float operator requires matching float operands", .{}, operator_expr.location);
+            return SemaErr.TypeMismatch;
+        }
+        return right_type_id.?;
+    }
+
+    if (!is_float_type(left_type_id) or !is_float_type(right_type_id) or left_type_id.? != right_type_id.?) {
+        print_error_line(
+            "float operator requires identical operand types (use @cast for explicit conversion)",
+            .{},
+            operator_expr.location,
+        );
+        return SemaErr.TypeMismatch;
+    }
+    return left_type_id.?;
+}
+
 fn check_condition_expr(
     alloc: Allocator,
     expr: Expr,
@@ -878,6 +947,10 @@ fn check_condition_expr(
     const condition_type_id = try sema_expr(alloc, expr, decl_vars, result);
     if (condition_type_id) |type_id| {
         const condition_type = result.get_type(type_id);
+        if (is_float_type(type_id)) {
+            print_error_line("cannot use float type '{s}' as condition", .{condition_type.name}, expr.location);
+            return SemaErr.TypeMismatch;
+        }
         switch (condition_type.kind) {
             .struct_, .array, .slice, .pointer => {
                 print_error_line("cannot use type '{s}' as condition", .{condition_type.name}, expr.location);
@@ -908,7 +981,7 @@ fn is_valid_lvalue(
         },
         .index_access => |index_access| {
             switch (index_access.object.kind) {
-                .string_literal, .c_string_literal, .array_init, .int_literal, .bool_literal, .unary, .binary, .struct_init, .address_of => return false,
+                .string_literal, .c_string_literal, .array_init, .int_literal, .float_literal, .bool_literal, .unary, .binary, .struct_init, .address_of => return false,
                 else => {},
             }
             if (try is_valid_lvalue(alloc, index_access.object.*, decl_vars, result)) {
@@ -921,7 +994,7 @@ fn is_valid_lvalue(
             }
             return false;
         },
-        .int_literal, .bool_literal, .unary, .binary, .string_literal, .c_string_literal, .fn_call, .syscall, .struct_init, .array_init, .slice_expr, .cast, .address_of => false,
+        .int_literal, .float_literal, .bool_literal, .unary, .binary, .string_literal, .c_string_literal, .fn_call, .syscall, .struct_init, .array_init, .slice_expr, .cast, .address_of => false,
     };
 }
 
@@ -1056,11 +1129,18 @@ fn sema_expr(
             }
             return I32_TYPE_ID;
         },
+        .float_literal => return F64_TYPE_ID,
         .bool_literal => return BOOL_TYPE_ID,
         .unary => |unary| {
             const operand_type_id = try sema_expr(alloc, unary.operand.*, decl_vars, result);
             switch (unary.operator) {
                 .negate => {
+                    if (is_untyped_float(unary.operand.*)) {
+                        return F64_TYPE_ID;
+                    }
+                    if (is_float_type(operand_type_id)) {
+                        return operand_type_id.?;
+                    }
                     if (is_untyped_int(unary.operand.*)) {
                         if (try_eval_constant_int(expr)) |constant_value| {
                             if (constant_value > std.math.maxInt(i32) or constant_value < std.math.minInt(i32)) {
@@ -1071,7 +1151,7 @@ fn sema_expr(
                     }
                     if (!is_signed_integer_type(operand_type_id)) {
                         print_error_line(
-                            "unary '-' requires a signed integer operand (i8, i16, i32, or i64)",
+                            "unary '-' requires a signed integer or float operand (i8, i16, i32, i64, f32, or f64)",
                             .{},
                             expr.location,
                         );
@@ -1092,7 +1172,26 @@ fn sema_expr(
             const left_type_id = try sema_expr(alloc, binary.left.*, decl_vars, result);
             const right_type_id = try sema_expr(alloc, binary.right.*, decl_vars, result);
             switch (binary.operator) {
-                .add, .subtract, .multiply, .divide, .modulo => {
+                .add, .subtract, .multiply, .divide => {
+                    if (is_float_type(left_type_id) or is_float_type(right_type_id)) {
+                        return try resolve_strict_float_pair(
+                            binary.left.*,
+                            left_type_id,
+                            binary.right.*,
+                            right_type_id,
+                            expr,
+                        );
+                    }
+                    return try resolve_strict_integer_pair(
+                        binary.left.*,
+                        left_type_id,
+                        binary.right.*,
+                        right_type_id,
+                        expr,
+                        result,
+                    );
+                },
+                .modulo => {
                     return try resolve_strict_integer_pair(
                         binary.left.*,
                         left_type_id,
@@ -1103,6 +1202,16 @@ fn sema_expr(
                     );
                 },
                 .less, .less_equal, .greater, .greater_equal => {
+                    if (is_float_type(left_type_id) or is_float_type(right_type_id)) {
+                        _ = try resolve_strict_float_pair(
+                            binary.left.*,
+                            left_type_id,
+                            binary.right.*,
+                            right_type_id,
+                            expr,
+                        );
+                        return BOOL_TYPE_ID;
+                    }
                     _ = try resolve_strict_integer_pair(
                         binary.left.*,
                         left_type_id,
@@ -1114,6 +1223,16 @@ fn sema_expr(
                     return BOOL_TYPE_ID;
                 },
                 .equal, .not_equal => {
+                    if (is_float_type(left_type_id) or is_float_type(right_type_id)) {
+                        _ = try resolve_strict_float_pair(
+                            binary.left.*,
+                            left_type_id,
+                            binary.right.*,
+                            right_type_id,
+                            expr,
+                        );
+                        return BOOL_TYPE_ID;
+                    }
                     if (is_integer_type(left_type_id) and is_integer_type(right_type_id)) {
                         _ = try resolve_strict_integer_pair(
                             binary.left.*,
@@ -1402,14 +1521,15 @@ fn sema_expr(
             const destination_type = result.get_type(destination_type_id);
             const operand_type_id = try sema_expr(alloc, cast_expr.operand.*, decl_vars, result);
 
-            const both_integers = is_integer_type(destination_type_id) and is_integer_type(operand_type_id);
+            const both_numeric = (is_integer_type(destination_type_id) or is_float_type(destination_type_id)) and
+                (is_integer_type(operand_type_id) or is_float_type(operand_type_id));
             const both_pointers = destination_type.kind == .pointer and
                 operand_type_id != null and
                 result.get_type(operand_type_id.?).kind == .pointer;
 
-            if (!both_integers and !both_pointers) {
+            if (!both_numeric and !both_pointers) {
                 print_error_line(
-                    "@cast requires either two integer types or two pointer types (target '{s}')",
+                    "@cast requires either two numeric types or two pointer types (target '{s}')",
                     .{destination_type.name},
                     cast_expr.target_type.location,
                 );
@@ -1504,6 +1624,18 @@ fn register_common_types(alloc: Allocator, types: *std.ArrayList(Type)) !void {
         .size = 4,
         .alignment = 4,
         .kind = .{ .primitive = .u32 },
+    });
+    try types.append(alloc, .{
+        .name = "f32",
+        .size = 4,
+        .alignment = 4,
+        .kind = .{ .primitive = .f32 },
+    });
+    try types.append(alloc, .{
+        .name = "f64",
+        .size = 8,
+        .alignment = 8,
+        .kind = .{ .primitive = .f64 },
     });
 }
 
@@ -2718,5 +2850,67 @@ test "sema standard integer primitives (i8, u8, i16, u16, i32, u32, i64, u64)" {
     ));
     try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
         \\fn main() { var a: u32 = 1; var b: u32 = -a; }
+    ));
+}
+
+test "sema floating-point primitives (f32, f64)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = try test_run_sema(alloc,
+        \\struct Vec {
+        \\    tag: u8,
+        \\    x: f32,
+        \\    y: f64,
+        \\}
+        \\fn sum(a: f32, b: f32) f32 {
+        \\    return a + b;
+        \\}
+        \\fn main() {
+        \\    var a: f32 = 1.5;
+        \\    var b: f32 = -3.75;
+        \\    var c: f64 = 2.25;
+        \\    var d: f64 = @cast(f64, sum(a, b));
+        \\    var n: i32 = @cast(i32, -3.7);
+        \\    var f: f64 = @cast(f64, n);
+        \\    if c > 1.0 and d < 0.0 and f == -3.0 {
+        \\        #exit(0);
+        \\    }
+        \\}
+    );
+
+    const vec_id = result.lookup_type_by_name("Vec").?;
+    const vec_type = result.get_type(vec_id);
+    // tag: 0 (size 1, align 1), x: 4 (size 4, align 4), y: 8 (size 8, align 8) -> total 16
+    try std.testing.expectEqual(@as(usize, 8), vec_type.alignment);
+    try std.testing.expectEqual(@as(usize, 16), vec_type.size);
+    try std.testing.expectEqual(@as(usize, 0), vec_type.kind.struct_.get_field("tag").?.offset);
+    try std.testing.expectEqual(@as(usize, 4), vec_type.kind.struct_.get_field("x").?.offset);
+    try std.testing.expectEqual(@as(usize, 8), vec_type.kind.struct_.get_field("y").?.offset);
+
+    // Strict typing rejects implicit f32/f64 and int/float conversions
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: f32 = 1.0; var b: f64 = a; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: f32 = 1; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: i32 = 1.0; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: f32 = 1.0; var b: f64 = 2.0; var c: f64 = a + b; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: f64 = 1.0 + 2; }
+    ));
+
+    // Modulo and float conditions are rejected
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: f64 = 5.0 % 2.0; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: f64 = 1.0; if a { #exit(0); } }
     ));
 }

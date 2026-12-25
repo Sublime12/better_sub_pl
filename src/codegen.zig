@@ -35,12 +35,16 @@ const I8_TYPE_ID = sema_pkg.I8_TYPE_ID;
 const U16_TYPE_ID = sema_pkg.U16_TYPE_ID;
 const I16_TYPE_ID = sema_pkg.I16_TYPE_ID;
 const U32_TYPE_ID = sema_pkg.U32_TYPE_ID;
+const F32_TYPE_ID = sema_pkg.F32_TYPE_ID;
+const F64_TYPE_ID = sema_pkg.F64_TYPE_ID;
 
 const parse = parser_pkg.parse;
 const sema = sema_pkg.sema;
 const is_untyped_int = sema_pkg.is_untyped_int;
+const is_untyped_float = sema_pkg.is_untyped_float;
 const is_signed_integer_type = sema_pkg.is_signed_integer_type;
 const is_unsigned_integer_type = sema_pkg.is_unsigned_integer_type;
+const is_float_type = sema_pkg.is_float_type;
 const integer_bit_width = sema_pkg.integer_bit_width;
 const lookup_syscall = sema_pkg.lookup_syscall;
 const lookup_syscall_type = sema_pkg.lookup_syscall_type;
@@ -203,6 +207,7 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             I64_TYPE_ID
         else
             I32_TYPE_ID,
+        .float_literal => F64_TYPE_ID,
         .bool_literal => BOOL_TYPE_ID,
         .unary => |unary| switch (unary.operator) {
             .negate => blk: {
@@ -216,10 +221,11 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
         },
         .binary => |binary| switch (binary.operator) {
             .add, .subtract, .multiply, .divide, .modulo => {
-                const left_untyped = is_untyped_int(binary.left.*);
-                const right_untyped = is_untyped_int(binary.right.*);
+                const left_untyped = is_untyped_int(binary.left.*) or is_untyped_float(binary.left.*);
+                const right_untyped = is_untyped_int(binary.right.*) or is_untyped_float(binary.right.*);
                 if (!left_untyped) return resolve_expr_type_id(binary.left.*, var_types, sema_result);
                 if (!right_untyped) return resolve_expr_type_id(binary.right.*, var_types, sema_result);
+                if (is_untyped_float(binary.left.*) or is_untyped_float(binary.right.*)) return F64_TYPE_ID;
                 const left_type_id = resolve_expr_type_id(binary.left.*, var_types, sema_result);
                 const right_type_id = resolve_expr_type_id(binary.right.*, var_types, sema_result);
                 if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
@@ -323,6 +329,7 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
             I64_TYPE_ID
         else
             I32_TYPE_ID,
+        .float_literal => F64_TYPE_ID,
         .bool_literal => BOOL_TYPE_ID,
         .unary => |unary| switch (unary.operator) {
             .negate => blk: {
@@ -336,10 +343,11 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
         },
         .binary => |binary| switch (binary.operator) {
             .add, .subtract, .multiply, .divide, .modulo => {
-                const left_untyped = is_untyped_int(binary.left.*);
-                const right_untyped = is_untyped_int(binary.right.*);
+                const left_untyped = is_untyped_int(binary.left.*) or is_untyped_float(binary.left.*);
+                const right_untyped = is_untyped_int(binary.right.*) or is_untyped_float(binary.right.*);
                 if (!left_untyped) return resolve_context_expr_type_id(context, binary.left.*);
                 if (!right_untyped) return resolve_context_expr_type_id(context, binary.right.*);
+                if (is_untyped_float(binary.left.*) or is_untyped_float(binary.right.*)) return F64_TYPE_ID;
                 const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
                 const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
                 if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
@@ -615,7 +623,7 @@ fn calculate_rax_expr_stack_size(
 ) usize {
     var current = start_offset;
     switch (expr.kind) {
-        .int_literal, .bool_literal, .string_literal, .struct_init, .array_init, .slice_expr => {},
+        .int_literal, .float_literal, .bool_literal, .string_literal, .struct_init, .array_init, .slice_expr => {},
         .c_string_literal => |string_bytes| {
             current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
         },
@@ -678,7 +686,7 @@ fn calculate_store_expr_stack_size(
     var current = start_offset;
     const destination_type = sema_result.get_type(destination_type_id);
     switch (expr.kind) {
-        .int_literal, .bool_literal => {},
+        .int_literal, .float_literal, .bool_literal => {},
         .string_literal => |string_bytes| {
             if (destination_type.kind == .slice) {
                 current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
@@ -1025,8 +1033,16 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                 switch (expr.kind) {
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, null),
                     .slice_expr => |slice_expr| try gen_slice_expr_to_rax_rdx(context, w, slice_expr),
-                    .unary, .binary, .cast, .syscall, .address_of, .deref => try gen_expr_to_rax(context, w, expr),
-                    .int_literal, .bool_literal, .string_literal, .c_string_literal, .identifier, .struct_init, .field_access, .array_init, .index_access => panic(
+                    .syscall => try gen_expr_to_rax(context, w, expr),
+                    .unary, .binary, .cast, .address_of, .deref => {
+                        const expr_type_id = resolve_context_expr_type_id(context, expr);
+                        if (is_float_type(expr_type_id)) {
+                            try gen_float_expr_to_xmm0(context, w, expr, expr_type_id);
+                        } else {
+                            try gen_expr_to_rax(context, w, expr);
+                        }
+                    },
+                    .int_literal, .float_literal, .bool_literal, .string_literal, .c_string_literal, .identifier, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(expr.kind)},
                     ),
@@ -1142,6 +1158,23 @@ fn gen_store_expr_at(
                 print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
                 destination.write_operand(w);
                 print(w, ", {}\n", .{value});
+            }
+        },
+        .float_literal => |value| {
+            if (destination_type_id == F32_TYPE_ID) {
+                const bits: u32 = @bitCast(@as(f32, @floatCast(value)));
+                print(w, "  mov eax, 0x{x}\n", .{bits});
+                print(w, "  mov dword ptr ", .{});
+                destination.write_operand(w);
+                print(w, ", eax\n", .{});
+            } else if (destination_type_id == F64_TYPE_ID) {
+                const bits: u64 = @bitCast(value);
+                print(w, "  movabs rax, 0x{x}\n", .{bits});
+                print(w, "  mov qword ptr ", .{});
+                destination.write_operand(w);
+                print(w, ", rax\n", .{});
+            } else {
+                unreachable;
             }
         },
         .bool_literal => |bool_value| {
@@ -1333,10 +1366,23 @@ fn gen_store_expr_at(
             }
         },
         .unary, .binary, .cast, .syscall, .address_of => {
-            try gen_expr_to_rax(context, w, expr);
-            print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
-            destination.write_operand(w);
-            print(w, ", {s}\n", .{register_for_size(destination_type.size)});
+            if (is_float_type(destination_type_id)) {
+                try gen_float_expr_to_xmm0(context, w, expr, destination_type_id);
+                if (destination_type_id == F32_TYPE_ID) {
+                    print(w, "  movss dword ptr ", .{});
+                } else if (destination_type_id == F64_TYPE_ID) {
+                    print(w, "  movsd qword ptr ", .{});
+                } else {
+                    unreachable;
+                }
+                destination.write_operand(w);
+                print(w, ", xmm0\n", .{});
+            } else {
+                try gen_expr_to_rax(context, w, expr);
+                print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
+                destination.write_operand(w);
+                print(w, ", {s}\n", .{register_for_size(destination_type.size)});
+            }
         },
     }
 }
@@ -1375,6 +1421,21 @@ fn gen_store_expr_to_saved_address(
                     destination_offset,
                     value,
                 });
+            }
+        },
+        .float_literal => |value| {
+            if (destination_type_id == F32_TYPE_ID) {
+                const bits: u32 = @bitCast(@as(f32, @floatCast(value)));
+                print(w, "  mov eax, 0x{x}\n", .{bits});
+                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                print(w, "  mov dword ptr [rcx + {}], eax\n", .{destination_offset});
+            } else if (destination_type_id == F64_TYPE_ID) {
+                const bits: u64 = @bitCast(value);
+                print(w, "  movabs rax, 0x{x}\n", .{bits});
+                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
+            } else {
+                unreachable;
             }
         },
         .bool_literal => |bool_value| {
@@ -1576,13 +1637,25 @@ fn gen_store_expr_to_saved_address(
             }
         },
         .unary, .binary, .cast, .syscall, .address_of => {
-            try gen_expr_to_rax(context, w, expr);
-            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
-            print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
-                size_mov(destination_type.size),
-                destination_offset,
-                register_for_size(destination_type.size),
-            });
+            if (is_float_type(destination_type_id)) {
+                try gen_float_expr_to_xmm0(context, w, expr, destination_type_id);
+                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                if (destination_type_id == F32_TYPE_ID) {
+                    print(w, "  movss dword ptr [rcx + {}], xmm0\n", .{destination_offset});
+                } else if (destination_type_id == F64_TYPE_ID) {
+                    print(w, "  movsd qword ptr [rcx + {}], xmm0\n", .{destination_offset});
+                } else {
+                    unreachable;
+                }
+            } else {
+                try gen_expr_to_rax(context, w, expr);
+                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
+                    size_mov(destination_type.size),
+                    destination_offset,
+                    register_for_size(destination_type.size),
+                });
+            }
         },
     }
 }
@@ -2212,7 +2285,177 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         .binary => |binary| {
             try gen_binary_expr_to_rax(context, w, binary);
         },
-        .string_literal, .struct_init, .array_init, .slice_expr => panic("gen_expr_to_rax not implemented for {}", .{std.meta.activeTag(expr.kind)}),
+        .float_literal, .string_literal, .struct_init, .array_init, .slice_expr => panic("gen_expr_to_rax not implemented for {}", .{std.meta.activeTag(expr.kind)}),
+    }
+}
+
+fn gen_load_f64_bits_to_xmm1(w: *Writer, bits: u64) void {
+    print(w, "  movabs rcx, 0x{x}\n", .{bits});
+    print(w, "  movq xmm1, rcx\n", .{});
+}
+
+fn float_sse_suffix(type_id: TypeId) []const u8 {
+    return switch (type_id) {
+        F32_TYPE_ID => "ss",
+        F64_TYPE_ID => "sd",
+        else => unreachable,
+    };
+}
+
+fn gen_float_expr_to_xmm0(
+    context: *CodegenContext,
+    w: *Writer,
+    expr: Expr,
+    target_type_id: TypeId,
+) error{OutOfMemory}!void {
+    assert(target_type_id == F32_TYPE_ID or target_type_id == F64_TYPE_ID);
+    switch (expr.kind) {
+        .float_literal => |value| {
+            if (target_type_id == F32_TYPE_ID) {
+                const bits: u32 = @bitCast(@as(f32, @floatCast(value)));
+                print(w, "  mov eax, 0x{x}\n", .{bits});
+                print(w, "  movd xmm0, eax\n", .{});
+            } else if (target_type_id == F64_TYPE_ID) {
+                const bits: u64 = @bitCast(value);
+                print(w, "  movabs rax, 0x{x}\n", .{bits});
+                print(w, "  movq xmm0, rax\n", .{});
+            } else {
+                unreachable;
+            }
+        },
+        .identifier, .field_access, .index_access, .deref => {
+            if (try_resolve_static_lvalue(context, expr)) |location| {
+                if (target_type_id == F32_TYPE_ID) {
+                    print(w, "  movss xmm0, dword ptr [rbp - {}]\n", .{location.rbp_offset});
+                } else if (target_type_id == F64_TYPE_ID) {
+                    print(w, "  movsd xmm0, qword ptr [rbp - {}]\n", .{location.rbp_offset});
+                } else {
+                    unreachable;
+                }
+            } else {
+                _ = try gen_lvalue_address_to_rcx(context, w, expr);
+                if (target_type_id == F32_TYPE_ID) {
+                    print(w, "  movss xmm0, dword ptr [rcx]\n", .{});
+                } else if (target_type_id == F64_TYPE_ID) {
+                    print(w, "  movsd xmm0, qword ptr [rcx]\n", .{});
+                } else {
+                    unreachable;
+                }
+            }
+        },
+        .fn_call => |fn_call| {
+            const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
+                panic("function {s} not found in codegen", .{fn_call.name});
+            const return_type_id = if (fn_sign.return_type) |return_type|
+                context.sema_result.resolve_type_expr(return_type) orelse
+                    panic("return type not found in codegen", .{})
+            else
+                panic("void function called in float expression", .{});
+            const return_type = context.sema_result.get_type(return_type_id);
+            const temporary_offset = std.mem.alignForward(
+                usize,
+                context.current_offset + return_type.size,
+                return_type.alignment,
+            );
+            context.current_offset = temporary_offset;
+
+            try gen_fn_call_expr(
+                context,
+                w,
+                fn_call,
+                .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
+            );
+            if (target_type_id == F32_TYPE_ID) {
+                print(w, "  movss xmm0, dword ptr [rbp - {}]\n", .{temporary_offset});
+            } else if (target_type_id == F64_TYPE_ID) {
+                print(w, "  movsd xmm0, qword ptr [rbp - {}]\n", .{temporary_offset});
+            } else {
+                unreachable;
+            }
+        },
+        .unary => |unary| {
+            assert(unary.operator == .negate);
+            try gen_float_expr_to_xmm0(context, w, unary.operand.*, target_type_id);
+            if (target_type_id == F32_TYPE_ID) {
+                print(w, "  movd eax, xmm0\n", .{});
+                print(w, "  xor eax, 0x80000000\n", .{});
+                print(w, "  movd xmm0, eax\n", .{});
+            } else if (target_type_id == F64_TYPE_ID) {
+                print(w, "  movq rax, xmm0\n", .{});
+                print(w, "  movabs rcx, 0x8000000000000000\n", .{});
+                print(w, "  xor rax, rcx\n", .{});
+                print(w, "  movq xmm0, rax\n", .{});
+            } else {
+                unreachable;
+            }
+        },
+        .binary => |binary| {
+            try gen_float_expr_to_xmm0(context, w, binary.left.*, target_type_id);
+            print(w, "  sub rsp, 16\n", .{});
+            if (target_type_id == F32_TYPE_ID) {
+                print(w, "  movss dword ptr [rsp], xmm0\n", .{});
+            } else if (target_type_id == F64_TYPE_ID) {
+                print(w, "  movsd qword ptr [rsp], xmm0\n", .{});
+            } else {
+                unreachable;
+            }
+            try gen_float_expr_to_xmm0(context, w, binary.right.*, target_type_id);
+            print(w, "  movaps xmm1, xmm0\n", .{});
+            if (target_type_id == F32_TYPE_ID) {
+                print(w, "  movss xmm0, dword ptr [rsp]\n", .{});
+            } else if (target_type_id == F64_TYPE_ID) {
+                print(w, "  movsd xmm0, qword ptr [rsp]\n", .{});
+            } else {
+                unreachable;
+            }
+            print(w, "  add rsp, 16\n", .{});
+
+            const suffix = float_sse_suffix(target_type_id);
+            switch (binary.operator) {
+                .add => print(w, "  add{s} xmm0, xmm1\n", .{suffix}),
+                .subtract => print(w, "  sub{s} xmm0, xmm1\n", .{suffix}),
+                .multiply => print(w, "  mul{s} xmm0, xmm1\n", .{suffix}),
+                .divide => print(w, "  div{s} xmm0, xmm1\n", .{suffix}),
+                else => panic("unsupported float binary operator {}", .{binary.operator}),
+            }
+        },
+        .cast => |cast_expr| {
+            const source_type_id = resolve_context_expr_type_id(context, cast_expr.operand.*);
+            if (is_float_type(source_type_id)) {
+                if (source_type_id == target_type_id) {
+                    try gen_float_expr_to_xmm0(context, w, cast_expr.operand.*, target_type_id);
+                } else if (source_type_id == F32_TYPE_ID and target_type_id == F64_TYPE_ID) {
+                    try gen_float_expr_to_xmm0(context, w, cast_expr.operand.*, F32_TYPE_ID);
+                    print(w, "  cvtss2sd xmm0, xmm0\n", .{});
+                } else if (source_type_id == F64_TYPE_ID and target_type_id == F32_TYPE_ID) {
+                    try gen_float_expr_to_xmm0(context, w, cast_expr.operand.*, F64_TYPE_ID);
+                    print(w, "  cvtsd2ss xmm0, xmm0\n", .{});
+                } else {
+                    unreachable;
+                }
+            } else {
+                try gen_expr_to_rax(context, w, cast_expr.operand.*);
+                const suffix = float_sse_suffix(target_type_id);
+                if (source_type_id == U64_TYPE_ID) {
+                    const label_id = context.next_label_id();
+                    print(w, "  test rax, rax\n", .{});
+                    print(w, "  js .L_u64_to_flt_high_{}\n", .{label_id});
+                    print(w, "  cvtsi2{s} xmm0, rax\n", .{suffix});
+                    print(w, "  jmp .L_u64_to_flt_done_{}\n", .{label_id});
+                    print(w, ".L_u64_to_flt_high_{}:\n", .{label_id});
+                    print(w, "  mov rcx, rax\n", .{});
+                    print(w, "  shr rax, 1\n", .{});
+                    print(w, "  and rcx, 1\n", .{});
+                    print(w, "  or rax, rcx\n", .{});
+                    print(w, "  cvtsi2{s} xmm0, rax\n", .{suffix});
+                    print(w, "  add{s} xmm0, xmm0\n", .{suffix});
+                    print(w, ".L_u64_to_flt_done_{}:\n", .{label_id});
+                } else {
+                    print(w, "  cvtsi2{s} xmm0, rax\n", .{suffix});
+                }
+            }
+        },
+        else => panic("gen_float_expr_to_xmm0 not implemented for {}", .{std.meta.activeTag(expr.kind)}),
     }
 }
 
@@ -2258,23 +2501,8 @@ fn gen_syscall_expr_to_rax(context: *CodegenContext, w: *Writer, syscall_expr: S
     print(w, "  syscall\n", .{});
 }
 
-fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExpr) error{OutOfMemory}!void {
-    try gen_expr_to_rax(context, w, cast_expr.operand.*);
-    const source_type_id = resolve_context_expr_type_id(context, cast_expr.operand.*);
-    const destination_type_id = context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
-        panic("cast target type not found in codegen", .{});
-
+fn gen_checked_int_cast_in_rax(w: *Writer, source_type_id: TypeId, destination_type_id: TypeId) void {
     if (source_type_id == destination_type_id) return;
-
-    const destination_type = context.sema_result.get_type(destination_type_id);
-    if (destination_type.kind == .pointer) {
-        const pointee_type = context.sema_result.get_type(destination_type.kind.pointer.pointee_type_id);
-        if (pointee_type.alignment > 1) {
-            print(w, "  test rax, {}\n", .{pointee_type.alignment - 1});
-            print(w, "  jnz __cast_check_fail\n", .{});
-        }
-        return;
-    }
 
     const source_signed = is_signed_integer_type(source_type_id);
     const destination_signed = is_signed_integer_type(destination_type_id);
@@ -2341,6 +2569,75 @@ fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExp
     }
 }
 
+fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExpr) error{OutOfMemory}!void {
+    const source_type_id = resolve_context_expr_type_id(context, cast_expr.operand.*);
+    const destination_type_id = context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
+        panic("cast target type not found in codegen", .{});
+
+    if (is_float_type(source_type_id)) {
+        try gen_float_expr_to_xmm0(context, w, cast_expr.operand.*, source_type_id);
+        if (source_type_id == F32_TYPE_ID) {
+            print(w, "  cvtss2sd xmm0, xmm0\n", .{});
+        } else if (source_type_id == F64_TYPE_ID) {
+            // Already f64 in xmm0.
+        } else {
+            unreachable;
+        }
+
+        if (destination_type_id == U64_TYPE_ID) {
+            const label_id = context.next_label_id();
+            // Reject NaN and values <= -1.0 (truncation toward zero of (-1.0, 0] is 0)
+            gen_load_f64_bits_to_xmm1(w, 0xbff0000000000000); // -1.0
+            print(w, "  ucomisd xmm0, xmm1\n", .{});
+            print(w, "  jbe __cast_check_fail\n", .{});
+            // Reject values >= 2^64 (including +inf)
+            gen_load_f64_bits_to_xmm1(w, 0x43f0000000000000); // 2^64
+            print(w, "  ucomisd xmm0, xmm1\n", .{});
+            print(w, "  jae __cast_check_fail\n", .{});
+            // Split at 2^63 for unsigned 64-bit conversion
+            gen_load_f64_bits_to_xmm1(w, 0x43e0000000000000); // 2^63
+            print(w, "  ucomisd xmm0, xmm1\n", .{});
+            print(w, "  jae .L_flt_to_u64_high_{}\n", .{label_id});
+            print(w, "  cvttsd2si rax, xmm0\n", .{});
+            print(w, "  jmp .L_flt_to_u64_done_{}\n", .{label_id});
+            print(w, ".L_flt_to_u64_high_{}:\n", .{label_id});
+            print(w, "  subsd xmm0, xmm1\n", .{});
+            print(w, "  cvttsd2si rax, xmm0\n", .{});
+            print(w, "  movabs rcx, 0x8000000000000000\n", .{});
+            print(w, "  or rax, rcx\n", .{});
+            print(w, ".L_flt_to_u64_done_{}:\n", .{label_id});
+        } else {
+            // Reject NaN and values < -2^63 (including -inf)
+            gen_load_f64_bits_to_xmm1(w, 0xc3e0000000000000); // -2^63
+            print(w, "  ucomisd xmm0, xmm1\n", .{});
+            print(w, "  jb __cast_check_fail\n", .{});
+            // Reject values >= 2^63 (including +inf)
+            gen_load_f64_bits_to_xmm1(w, 0x43e0000000000000); // 2^63
+            print(w, "  ucomisd xmm0, xmm1\n", .{});
+            print(w, "  jae __cast_check_fail\n", .{});
+            print(w, "  cvttsd2si rax, xmm0\n", .{});
+            gen_checked_int_cast_in_rax(w, I64_TYPE_ID, destination_type_id);
+        }
+        return;
+    }
+
+    try gen_expr_to_rax(context, w, cast_expr.operand.*);
+
+    if (source_type_id == destination_type_id) return;
+
+    const destination_type = context.sema_result.get_type(destination_type_id);
+    if (destination_type.kind == .pointer) {
+        const pointee_type = context.sema_result.get_type(destination_type.kind.pointer.pointee_type_id);
+        if (pointee_type.alignment > 1) {
+            print(w, "  test rax, {}\n", .{pointee_type.alignment - 1});
+            print(w, "  jnz __cast_check_fail\n", .{});
+        }
+        return;
+    }
+
+    gen_checked_int_cast_in_rax(w, source_type_id, destination_type_id);
+}
+
 fn is_unsigned_binary(context: *const CodegenContext, binary: BinaryExpr) bool {
     const left_untyped = is_untyped_int(binary.left.*);
     const right_untyped = is_untyped_int(binary.right.*);
@@ -2386,6 +2683,77 @@ fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryEx
             return;
         },
         else => {},
+    }
+
+    const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
+    const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
+    if (is_float_type(left_type_id) or is_float_type(right_type_id)) {
+        const float_type_id: TypeId = if (!is_untyped_float(binary.left.*))
+            left_type_id
+        else if (!is_untyped_float(binary.right.*))
+            right_type_id
+        else
+            F64_TYPE_ID;
+        const suffix = float_sse_suffix(float_type_id);
+
+        try gen_float_expr_to_xmm0(context, w, binary.left.*, float_type_id);
+        print(w, "  sub rsp, 16\n", .{});
+        if (float_type_id == F32_TYPE_ID) {
+            print(w, "  movss dword ptr [rsp], xmm0\n", .{});
+        } else if (float_type_id == F64_TYPE_ID) {
+            print(w, "  movsd qword ptr [rsp], xmm0\n", .{});
+        } else {
+            unreachable;
+        }
+        try gen_float_expr_to_xmm0(context, w, binary.right.*, float_type_id);
+        print(w, "  movaps xmm1, xmm0\n", .{});
+        if (float_type_id == F32_TYPE_ID) {
+            print(w, "  movss xmm0, dword ptr [rsp]\n", .{});
+        } else if (float_type_id == F64_TYPE_ID) {
+            print(w, "  movsd xmm0, qword ptr [rsp]\n", .{});
+        } else {
+            unreachable;
+        }
+        print(w, "  add rsp, 16\n", .{});
+
+        switch (binary.operator) {
+            .equal => {
+                print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
+                print(w, "  sete al\n", .{});
+                print(w, "  setnp cl\n", .{});
+                print(w, "  and al, cl\n", .{});
+                print(w, "  movzx eax, al\n", .{});
+            },
+            .not_equal => {
+                print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
+                print(w, "  setne al\n", .{});
+                print(w, "  setp cl\n", .{});
+                print(w, "  or al, cl\n", .{});
+                print(w, "  movzx eax, al\n", .{});
+            },
+            .less => {
+                print(w, "  ucomi{s} xmm1, xmm0\n", .{suffix});
+                print(w, "  seta al\n", .{});
+                print(w, "  movzx eax, al\n", .{});
+            },
+            .less_equal => {
+                print(w, "  ucomi{s} xmm1, xmm0\n", .{suffix});
+                print(w, "  setae al\n", .{});
+                print(w, "  movzx eax, al\n", .{});
+            },
+            .greater => {
+                print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
+                print(w, "  seta al\n", .{});
+                print(w, "  movzx eax, al\n", .{});
+            },
+            .greater_equal => {
+                print(w, "  ucomi{s} xmm0, xmm1\n", .{suffix});
+                print(w, "  setae al\n", .{});
+                print(w, "  movzx eax, al\n", .{});
+            },
+            else => panic("float binary operator {} evaluated in rax", .{binary.operator}),
+        }
+        return;
     }
 
     try gen_expr_to_rax(context, w, binary.left.*);
@@ -3170,4 +3538,28 @@ test "codegen standard integer primitives (i8, u16, i16, u32) loads, stores, and
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsx rcx, al\n  cmp rax, rcx\n  jne __cast_check_fail\n") != null);
     // Narrowing unsigned u32 -> u16 checks cmp rax, 65535
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, 65535\n  ja __cast_check_fail\n") != null);
+}
+
+test "codegen floating-point primitives (f32, f64) SSE2 arithmetic, comparisons, and casts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var a: f32 = 1.5;
+        \\    var b: f32 = a + 2.5;
+        \\    var c: f64 = @cast(f64, b) * -2.0;
+        \\    var n: i32 = @cast(i32, c);
+        \\    if b == 4.0 and c < 0.0 and n == -8 {
+        \\        #exit(0);
+        \\    }
+        \\}
+    );
+
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  addss xmm0, xmm1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cvtss2sd xmm0, xmm0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mulsd xmm0, xmm1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cvttsd2si rax, xmm0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  ucomiss xmm0, xmm1\n") != null);
 }

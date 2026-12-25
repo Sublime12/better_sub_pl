@@ -1,0 +1,9 @@
+fn main() {
+    var one: f64 = 1.0;
+    var zero: f64 = 0.0;
+    var inf_val: f64 = one / zero;
+    var bad: i64 = @cast(i64, inf_val);
+    if bad == 0 {
+        #write(1, c"X", 1);
+    }
+}

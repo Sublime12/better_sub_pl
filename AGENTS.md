@@ -12,6 +12,10 @@ Follow these naming conventions throughout this codebase (see `doc/naming-conven
 - **Phase prefixes:** Use `parse_*`, `sema_*`, `gen_*`, and `create_*` for parser, semantic analysis, codegen, and AST constructor functions.
 - **Top-of-file imports:** Alias imported types and free (non-struct) functions at the top of the file (e.g. `const parse = parser_pkg.parse;`, `const sema = sema_pkg.sema;`) instead of calling `*_pkg.fn_name(...)` inline.
 
+## Code Safety & Exhaustive Dispatch
+
+- **Never assume a fallback `else` case represents a specific type or variant.** Explicitly check every expected case (e.g., `if (type_id == F32_TYPE_ID) { ... } else if (type_id == F64_TYPE_ID) { ... } else { unreachable; }`, or an exhaustive `switch` with `else => unreachable` / `panic`) so unexpected cases fail loudly instead of silently falling through.
+
 ## Documentation
 
 - Always keep `README.md` and `doc/` up to date whenever adding, modifying, or removing language features, syntax, types, or CLI options.

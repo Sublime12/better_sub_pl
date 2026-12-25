@@ -11,6 +11,8 @@ pub const PrimitiveKind = enum {
     u32,
     i64,
     u64,
+    f32,
+    f64,
     bool,
 };
 

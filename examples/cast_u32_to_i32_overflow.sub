@@ -1,6 +1,6 @@
 fn main() {
     var big: u32 = 3000000000;
-    var bad: i32 = @cast(i32, big);
+    var bad: i32 = big as i32;
     if bad == 0 {
         #write(1, c"X", 1);
     }

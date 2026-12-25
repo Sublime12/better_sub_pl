@@ -2,21 +2,21 @@ fn main() {
     var a: i32 = 2 + 3 * 4;
     var b: i32 = (2 + 3) * 4;
     var c: i32 = 100 - 30 - 5;
-    var c_byte: u8 = @cast(u8, c);
+    var c_byte: u8 = c as u8;
     #write(1, &c_byte, 1);
 
     var d: i32 = (a + b) * 2 - 2;
-    var d_byte: u8 = @cast(u8, d);
+    var d_byte: u8 = d as u8;
     #write(1, &d_byte, 1);
 
     var quotient: i32 = 200 / 3;
     var remainder: i32 = 200 % 3;
-    var letter_c: u8 = @cast(u8, quotient + remainder - 1);
+    var letter_c: u8 = (quotient + remainder - 1) as u8;
     #write(1, &letter_c, 1);
 
     var negated: i32 = -5;
     var positive: i32 = -negated + 63;
-    var positive_byte: u8 = @cast(u8, positive);
+    var positive_byte: u8 = positive as u8;
     #write(1, &positive_byte, 1);
 
     if -7 / 2 == -3 and -7 % 2 == -1 {

@@ -16,7 +16,7 @@ fn args() [][]u8 {
         if bytes_read <= 0 {
             break;
         }
-        total_len = total_len + @cast(u64, bytes_read);
+        total_len = total_len + bytes_read as u64;
     }
     #close(fd);
 
@@ -39,7 +39,7 @@ fn args() [][]u8 {
 
     var table_bytes: u64 = arg_count * 16;
     var table_raw: *u8 = #mmap(0, table_bytes, 3, 34, -1, 0);
-    var table_ptr: *[]u8 = @cast(*[]u8, table_raw);
+    var table_ptr: *[]u8 = table_raw as *[]u8;
     var result: [][]u8 = @slice(table_ptr, 0, arg_count);
 
     var arg_index: u64 = 0;

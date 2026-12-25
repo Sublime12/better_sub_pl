@@ -128,7 +128,7 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .bool_op;
             },
-            .else_, .if_, .elseif, .struct_, .var_, .fn_, .while_, .break_, .continue_, .return_, .import_ => |t| {
+            .else_, .if_, .elseif, .struct_, .var_, .fn_, .while_, .break_, .continue_, .return_, .import_, .as_ => |t| {
                 l.token = t;
                 l.tokenType = .keyword;
             },
@@ -389,6 +389,9 @@ pub const Lexer = struct {
             } else if (eql("import", l.name.as_str(l.content))) {
                 l.set_token(.import_);
                 return true;
+            } else if (eql("as", l.name.as_str(l.content))) {
+                l.set_token(.as_);
+                return true;
             } else if (eql("true", l.name.as_str(l.content))) {
                 l.set_token(.bool_);
                 l.bool_value = true;
@@ -558,6 +561,7 @@ const TokenKind = enum {
     continue_,
     return_,
     import_,
+    as_,
 
     // primary
     int,
@@ -612,6 +616,7 @@ const TokenKind = enum {
             .continue_ => "continue",
             .return_ => "return",
             .import_ => "import",
+            .as_ => "as",
             .int => "int",
             .float => "float",
             .bool_ => "bool",

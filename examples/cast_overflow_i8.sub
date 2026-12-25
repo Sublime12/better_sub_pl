@@ -1,6 +1,6 @@
 fn main() {
     var too_small: i16 = -129;
-    var bad: i8 = @cast(i8, too_small);
+    var bad: i8 = too_small as i8;
     if bad == 0 {
         #write(1, c"X", 1);
     }

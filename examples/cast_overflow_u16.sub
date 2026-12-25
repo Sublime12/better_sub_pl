@@ -1,6 +1,6 @@
 fn main() {
     var too_big: u32 = 65536;
-    var bad: u16 = @cast(u16, too_big);
+    var bad: u16 = too_big as u16;
     if bad == 0 {
         #write(1, c"X", 1);
     }

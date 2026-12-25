@@ -398,7 +398,7 @@ fn parse_additive_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
 }
 
 fn parse_multiplicative_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
-    var left = try parse_unary_expr(l, alloc);
+    var left = try parse_cast_expr(l, alloc);
 
     while (true) {
         const operator: BinaryOp = switch (l.token) {
@@ -410,11 +410,27 @@ fn parse_multiplicative_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Exp
         const location = make_location(l, l.previous_cursor);
         l.nexti();
 
-        const right = try parse_unary_expr(l, alloc);
+        const right = try parse_cast_expr(l, alloc);
         left = try create_binary_expr(alloc, operator, left, right, location);
     }
 
     return left;
+}
+
+fn parse_cast_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    var expr = try parse_unary_expr(l, alloc);
+
+    while (l.token == .as_) {
+        const location = make_location(l, l.previous_cursor);
+        l.eat(.as_);
+        const target_type = try parse_type(l, alloc);
+
+        const operand_expr = try alloc.create(Expr);
+        operand_expr.* = expr;
+        expr = Expr.create_cast(target_type, operand_expr, location);
+    }
+
+    return expr;
 }
 
 fn parse_unary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
@@ -501,9 +517,6 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
             if (std.mem.eql(u8, builtin_name, "slice")) {
                 return parse_slice_expr(l, alloc);
             }
-            if (std.mem.eql(u8, builtin_name, "cast")) {
-                return parse_cast_expr(l, alloc);
-            }
         }
         return parse_struct_init_expr(l, alloc);
     } else if (l.token == .hash) {
@@ -552,22 +565,6 @@ fn parse_slice_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     l.eat(.cparen);
 
     return Expr.create_slice_expr(object_expr, start_expr, end_expr, location);
-}
-
-fn parse_cast_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
-    const location = make_location(l, l.previous_cursor);
-    l.eat(.at);
-    l.eat(.id);
-    l.eat(.oparen);
-
-    const target_type = try parse_type(l, alloc);
-    l.eat(.comma);
-
-    const operand_expr = try alloc.create(Expr);
-    operand_expr.* = try parse_expr(l, alloc);
-    l.eat(.cparen);
-
-    return Expr.create_cast(target_type, operand_expr, location);
 }
 
 fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {

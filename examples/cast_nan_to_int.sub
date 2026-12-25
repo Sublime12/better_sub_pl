@@ -1,7 +1,7 @@
 fn main() {
     var zero: f64 = 0.0;
     var nan_val: f64 = zero / zero;
-    var bad: i32 = @cast(i32, nan_val);
+    var bad: i32 = nan_val as i32;
     if bad == 0 {
         #write(1, c"X", 1);
     }

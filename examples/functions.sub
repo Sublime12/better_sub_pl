@@ -155,13 +155,13 @@ fn main() {
     packets[packet_index] = make_packet(82, 1, true);
     forward_packet(packets[packet_index]);
 
-    var sum_letter: u8 = @cast(u8, 65 + sum_up_to(5) + 3);
+    var sum_letter: u8 = (65 + sum_up_to(5) + 3) as u8;
     #write(1, &sum_letter, 1);
-    var fact_letter: u8 = @cast(u8, 60 + factorial(4));
+    var fact_letter: u8 = (60 + factorial(4)) as u8;
     #write(1, &fact_letter, 1);
 
     var base: u8 = 40;
-    var coerced_letter: u8 = @cast(u8, add(@cast(i32, base), 45));
+    var coerced_letter: u8 = add(base as i32, 45) as u8;
     #write(1, &coerced_letter, 1);
 }
 

@@ -45,8 +45,8 @@ fn main() {
 
     var numbers: []i32 = [75, 76];
     if numbers.len == 2 {
-        var k: u8 = @cast(u8, numbers[0]);
-        var l: u8 = @cast(u8, numbers[1]);
+        var k: u8 = numbers[0] as u8;
+        var l: u8 = numbers[1] as u8;
         #write(1, &k, 1);
         #write(1, &l, 1);
     }

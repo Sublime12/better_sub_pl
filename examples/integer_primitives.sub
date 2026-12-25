@@ -110,21 +110,21 @@ fn main() {
         #write(1, c"I", 1);
     }
 
-    // J: safe @cast across all 8 integer widths
+    // J: safe as-cast across all 8 integer widths
     var c_i8: i8 = -128;
-    var c_i16: i16 = @cast(i16, c_i8);
-    var c_i32: i32 = @cast(i32, c_i16);
-    var c_i64: i64 = @cast(i64, c_i32);
-    var back_i8: i8 = @cast(i8, c_i64);
+    var c_i16: i16 = c_i8 as i16;
+    var c_i32: i32 = c_i16 as i32;
+    var c_i64: i64 = c_i32 as i64;
+    var back_i8: i8 = c_i64 as i8;
 
     var c_u8: u8 = 255;
-    var c_u16: u16 = @cast(u16, c_u8);
-    var c_u32: u32 = @cast(u32, c_u16);
-    var c_u64: u64 = @cast(u64, c_u32);
-    var back_u16: u16 = @cast(u16, c_u64);
+    var c_u16: u16 = c_u8 as u16;
+    var c_u32: u32 = c_u16 as u32;
+    var c_u64: u64 = c_u32 as u64;
+    var back_u16: u16 = c_u64 as u16;
 
-    var u32_from_i64: u32 = @cast(u32, @cast(i64, max_u32));
-    var i16_from_u16: i16 = @cast(i16, @cast(u16, max_i16));
+    var u32_from_i64: u32 = max_u32 as i64 as u32;
+    var i16_from_u16: i16 = max_i16 as u16 as i16;
     if back_i8 == -128 and back_u16 == 255 and u32_from_i64 == 4294967295 and i16_from_u16 == 32767 {
         #write(1, c"J", 1);
     }

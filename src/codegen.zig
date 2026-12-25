@@ -3404,7 +3404,7 @@ test "codegen slices, @slice, and runtime bounds checks" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, qword ptr [rsp + 8]\n  jae __bounds_check_fail\n") != null);
 }
 
-test "codegen @cast runtime range checks" {
+test "codegen as-cast runtime range checks" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -3412,11 +3412,11 @@ test "codegen @cast runtime range checks" {
     const assembly_output = try test_compile_to_assembly(alloc,
         \\fn main() {
         \\    var a: i32 = 65;
-        \\    var b: u8 = @cast(u8, a);
-        \\    var c: u64 = @cast(u64, a);
-        \\    var d: i64 = @cast(i64, c);
-        \\    var e: i32 = @cast(i32, d);
-        \\    var f: i32 = @cast(i32, c);
+        \\    var b: u8 = a as u8;
+        \\    var c: u64 = a as u64;
+        \\    var d: i64 = c as i64;
+        \\    var e: i32 = d as i32;
+        \\    var f: i32 = c as i32;
         \\    #write(1, &b, 1);
         \\    if e == f {
         \\        var ok: u8 = 66;
@@ -3494,9 +3494,9 @@ test "codegen alignment-checked pointer cast" {
     const assembly_output = try test_compile_to_assembly(alloc,
         \\fn main() {
         \\    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
-        \\    var slices: *[]u8 = @cast(*[]u8, mem);
-        \\    var ints: *i32 = @cast(*i32, mem);
-        \\    var bytes: *u8 = @cast(*u8, slices);
+        \\    var slices: *[]u8 = mem as *[]u8;
+        \\    var ints: *i32 = mem as *i32;
+        \\    var bytes: *u8 = slices as *u8;
         \\    if bytes == mem and ints == ints {
         \\        #munmap(mem, 4096);
         \\    }
@@ -3520,9 +3520,9 @@ test "codegen standard integer primitives (i8, u16, i16, u32) loads, stores, and
         \\    var b: u16 = 50000;
         \\    var c: i16 = -20000;
         \\    var d: u32 = 4000000000;
-        \\    var e: i8 = @cast(i8, c);
-        \\    var f: u16 = @cast(u16, d);
-        \\    var g: u32 = @cast(u32, b);
+        \\    var e: i8 = c as i8;
+        \\    var f: u16 = d as u16;
+        \\    var g: u32 = b as u32;
         \\    if a < 0 and b > 40000 and c < 0 and d > 3000000000 and e == a and f == b and g == d {
         \\        #exit(0);
         \\    }
@@ -3549,8 +3549,8 @@ test "codegen floating-point primitives (f32, f64) SSE2 arithmetic, comparisons,
         \\fn main() {
         \\    var a: f32 = 1.5;
         \\    var b: f32 = a + 2.5;
-        \\    var c: f64 = @cast(f64, b) * -2.0;
-        \\    var n: i32 = @cast(i32, c);
+        \\    var c: f64 = b as f64 * -2.0;
+        \\    var n: i32 = c as i32;
         \\    if b == 4.0 and c < 0.0 and n == -8 {
         \\        #exit(0);
         \\    }

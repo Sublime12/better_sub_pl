@@ -1,6 +1,6 @@
 fn main() {
     var neg: f64 = -1.0;
-    var bad: u64 = @cast(u64, neg);
+    var bad: u64 = neg as u64;
     if bad == 0 {
         #write(1, c"X", 1);
     }

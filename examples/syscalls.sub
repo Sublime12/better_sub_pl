@@ -1,0 +1,52 @@
+fn write_slice(fd: i32, data: []u8) i64 {
+    return #write(fd, data.ptr, data.len);
+}
+
+fn main() {
+    // 1. Direct #write with a []u8 slice (also NUL-terminated at ptr[len])
+    var banner: []u8 = "SYS:";
+    if banner.ptr[banner.len] != 0 {
+        #exit(1);
+    }
+    var written: i64 = write_slice(1, banner);
+    if written != 4 {
+        #exit(2);
+    }
+
+    // 2. #mmap anonymous read/write page (PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANONYMOUS=34)
+    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
+    var page: []u8 = @slice(mem, 0, 4096);
+    page[0] = 77;
+    page[1] = 77;
+    page[2] = 65;
+    page[3] = 80;
+    var mapped_slice: []u8 = @slice(page, 0, 4);
+    if write_slice(1, mapped_slice) != 4 {
+        #exit(3);
+    }
+    if #munmap(mem, 4096) != 0 {
+        #exit(4);
+    }
+
+    // 3. #open, #read, and #close using c"..." NUL-terminated string and zero-initialized buffer
+    var fd: i32 = #open(c"examples/helloworld.sub", 0, 0);
+    if fd < 0 {
+        #exit(5);
+    }
+
+    var read_buf: [16]u8;
+    if read_buf[0] != 0 or read_buf[15] != 0 {
+        #exit(7);
+    }
+    var read_count: i64 = #read(fd, &read_buf[0], 10);
+    if #close(fd) != 0 {
+        #exit(6);
+    }
+    if read_count == 10 {
+        // First 10 bytes of examples/helloworld.sub are "fn main() "
+        var prefix: []u8 = @slice(read_buf, 0, @cast(u64, read_count));
+        write_slice(1, prefix);
+    }
+
+    #exit(0);
+}

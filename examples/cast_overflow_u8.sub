@@ -1,5 +1,5 @@
 fn main() {
     var big: i32 = 256;
     var bad: u8 = @cast(u8, big);
-    put_char(bad);
+    #write(1, &bad, 1);
 }

@@ -19,6 +19,7 @@ const UnaryExpr = ast_pkg.UnaryExpr;
 const BinaryExpr = ast_pkg.BinaryExpr;
 const FnDecl = ast_pkg.FnDecl;
 const FnCallExpr = ast_pkg.FnCallExpr;
+const SyscallExpr = ast_pkg.SyscallExpr;
 const IfStmt = ast_pkg.IfStmt;
 const WhileStmt = ast_pkg.WhileStmt;
 const ReturnStmt = ast_pkg.ReturnStmt;
@@ -35,6 +36,10 @@ const BOOL_TYPE_ID = sema_pkg.BOOL_TYPE_ID;
 const parse = parser_pkg.parse;
 const sema = sema_pkg.sema;
 const is_untyped_int = sema_pkg.is_untyped_int;
+const lookup_syscall = sema_pkg.lookup_syscall;
+const lookup_syscall_type = sema_pkg.lookup_syscall_type;
+
+const SYSCALL_ARG_REGISTERS = [_][]const u8{ "rdi", "rsi", "rdx", "r10", "r8", "r9" };
 
 const assert = std.debug.assert;
 const panic = std.debug.panic;
@@ -75,17 +80,6 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !voi
         \\  mov eax, 60
         \\  mov edi, 1
         \\  syscall
-        \\put_char:
-        \\  push rbp
-        \\  mov rbp, rsp
-        \\  mov eax, 1
-        \\  mov edi, 1
-        \\  lea rsi, [rbp + 16]
-        \\  mov edx, 1
-        \\  syscall
-        \\  mov rsp, rbp
-        \\  pop rbp
-        \\  ret
         \\
     ,
         .{},
@@ -185,10 +179,6 @@ const CodegenContext = struct {
     }
 };
 
-fn is_builtin_put_char(name: []const u8) bool {
-    return std.mem.eql(u8, name, "put_char");
-}
-
 fn lookup_var_type_id(var_types: []const VarType, needle: []const u8) TypeId {
     var index: usize = var_types.len;
     while (index > 0) {
@@ -230,6 +220,13 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
                 panic("void function in value expression", .{});
             return sema_result.resolve_type_expr(return_type) orelse
                 panic("return type not found in codegen", .{});
+        },
+        .syscall => |syscall_expr| {
+            const spec = lookup_syscall(syscall_expr.name) orelse
+                panic("syscall #{s} not found in codegen", .{syscall_expr.name});
+            const return_type = spec.return_type orelse
+                panic("void syscall in value expression", .{});
+            return lookup_syscall_type(sema_result, return_type);
         },
         .struct_init => |struct_init| sema_result.lookup_type_by_name(struct_init.type_name) orelse
             panic("struct {s} not found in codegen", .{struct_init.type_name}),
@@ -283,6 +280,8 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
                 else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
+        .cstr => sema_result.lookup_pointer_type(U8_TYPE_ID) orelse
+            panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
         .address_of => |address_of| {
@@ -332,6 +331,13 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
                 panic("void function in value expression", .{});
             return context.sema_result.resolve_type_expr(return_type) orelse
                 panic("return type not found in codegen", .{});
+        },
+        .syscall => |syscall_expr| {
+            const spec = lookup_syscall(syscall_expr.name) orelse
+                panic("syscall #{s} not found in codegen", .{syscall_expr.name});
+            const return_type = spec.return_type orelse
+                panic("void syscall in value expression", .{});
+            return lookup_syscall_type(context.sema_result, return_type);
         },
         .struct_init => |struct_init| context.sema_result.lookup_type_by_name(struct_init.type_name) orelse
             panic("struct {s} not found in codegen", .{struct_init.type_name}),
@@ -385,6 +391,8 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
                 else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
+        .cstr => context.sema_result.lookup_pointer_type(U8_TYPE_ID) orelse
+            panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
         .address_of => |address_of| {
@@ -555,18 +563,6 @@ fn calculate_fn_call_args_stack_size(
     const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
         panic("function {s} not found in codegen", .{fn_call.name});
 
-    if (is_builtin_put_char(fn_call.name)) {
-        const parameter_type_id = sema_result.resolve_type_expr(fn_sign.args.items[0].type_) orelse
-            panic("parameter type not found in codegen", .{});
-        return calculate_store_expr_stack_size(
-            fn_call.args.items[0],
-            parameter_type_id,
-            var_types,
-            sema_result,
-            current,
-        );
-    }
-
     for (fn_call.args.items, fn_sign.args.items) |argument_expr, parameter| {
         const parameter_type_id = sema_result.resolve_type_expr(parameter.type_) orelse
             panic("parameter type not found in codegen", .{});
@@ -596,6 +592,9 @@ fn calculate_rax_expr_stack_size(
     var current = start_offset;
     switch (expr.as) {
         .arith, .bool_, .str, .struct_init, .array_init, .slice_expr => {},
+        .cstr => |string_bytes| {
+            current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
+        },
         .field_access => |field_access| {
             const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
             switch (sema_result.get_type(base_type_id).kind) {
@@ -636,6 +635,11 @@ fn calculate_rax_expr_stack_size(
             }
             current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
         },
+        .syscall => |syscall_expr| {
+            for (syscall_expr.args.items) |argument_expr| {
+                current = calculate_rax_expr_stack_size(argument_expr, var_types, sema_result, current);
+            }
+        },
     }
     return current;
 }
@@ -652,9 +656,12 @@ fn calculate_store_expr_stack_size(
     switch (expr.as) {
         .arith, .bool_ => {},
         .str => |string_bytes| {
-            if (destination_type.kind == .slice and string_bytes.len > 0) {
-                current = std.mem.alignForward(usize, current + string_bytes.len, 1);
+            if (destination_type.kind == .slice) {
+                current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
             }
+        },
+        .cstr => |string_bytes| {
+            current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
         },
         .struct_init => |struct_init| {
             const struct_type = destination_type.kind.struct_;
@@ -724,7 +731,7 @@ fn calculate_store_expr_stack_size(
         .address_of => |address_of| {
             current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, sema_result, current);
         },
-        .unary, .binary, .cast => {
+        .unary, .binary, .cast, .syscall => {
             current = calculate_rax_expr_stack_size(expr, var_types, sema_result, current);
         },
         .fn_call => |fn_call| {
@@ -768,13 +775,15 @@ fn calculate_block_stack_size(
                     panic("type not found in codegen", .{});
                 const type_ = sema_result.get_type(type_id);
                 current = std.mem.alignForward(usize, current + type_.size, type_.alignment);
-                current = calculate_store_expr_stack_size(
-                    var_decl.value,
-                    type_id,
-                    var_types.items,
-                    sema_result,
-                    current,
-                );
+                if (var_decl.value) |value_expr| {
+                    current = calculate_store_expr_stack_size(
+                        value_expr,
+                        type_id,
+                        var_types.items,
+                        sema_result,
+                        current,
+                    );
+                }
                 try var_types.append(alloc, .{ .name = var_decl.var_, .type_id = type_id });
             },
             .if_ => |if_stmt| {
@@ -842,7 +851,7 @@ fn calculate_block_stack_size(
                     .slice_expr => |slice_expr| {
                         current = calculate_slice_expr_stack_size(slice_expr, var_types.items, sema_result, current);
                     },
-                    .unary, .binary, .cast, .address_of, .deref => {
+                    .unary, .binary, .cast, .syscall, .address_of, .deref => {
                         current = calculate_rax_expr_stack_size(no_assign.rvalue, var_types.items, sema_result, current);
                     },
                     else => {},
@@ -971,13 +980,17 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                 );
                 context.current_offset = new_offset;
 
-                try gen_store_expr_at(
-                    context,
-                    w,
-                    StackLocation.rbp_minus(new_offset),
-                    type_id,
-                    decl_assign.value,
-                );
+                if (decl_assign.value) |value_expr| {
+                    try gen_store_expr_at(
+                        context,
+                        w,
+                        StackLocation.rbp_minus(new_offset),
+                        type_id,
+                        value_expr,
+                    );
+                } else {
+                    gen_zero_bytes(w, StackLocation.rbp_minus(new_offset), type_.size);
+                }
 
                 try context.vars.append(
                     context.alloc,
@@ -988,8 +1001,8 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                 switch (no_assign.rvalue.as) {
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, null),
                     .slice_expr => |slice_expr| try gen_slice_expr_to_rax_rdx(context, w, slice_expr),
-                    .unary, .binary, .cast, .address_of, .deref => try gen_expr_to_rax(context, w, no_assign.rvalue),
-                    .arith, .bool_, .str, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
+                    .unary, .binary, .cast, .syscall, .address_of, .deref => try gen_expr_to_rax(context, w, no_assign.rvalue),
+                    .arith, .bool_, .str, .cstr, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(no_assign.rvalue.as)},
                     ),
@@ -1168,10 +1181,7 @@ fn gen_store_expr_at(
                     }
                 },
                 .slice => {
-                    const temp_offset = if (string_bytes.len > 0)
-                        std.mem.alignForward(usize, context.current_offset + string_bytes.len, 1)
-                    else
-                        context.current_offset;
+                    const temp_offset = std.mem.alignForward(usize, context.current_offset + string_bytes.len + 1, 1);
                     context.current_offset = temp_offset;
                     const temp_location = StackLocation.rbp_minus(temp_offset);
                     for (string_bytes, 0..) |byte_value, index| {
@@ -1180,11 +1190,21 @@ fn gen_store_expr_at(
                         byte_slot.write_operand(w);
                         print(w, ", {}\n", .{byte_value});
                     }
+                    const nul_slot = temp_location.at_byte_offset(string_bytes.len);
+                    print(w, "  mov byte ptr ", .{});
+                    nul_slot.write_operand(w);
+                    print(w, ", 0\n", .{});
                     print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
                     gen_store_slice_header_at(w, destination, string_bytes.len);
                 },
                 else => panic("str stored into unsupported type {s}", .{destination_type.name}),
             }
+        },
+        .cstr => {
+            try gen_expr_to_rax(context, w, expr);
+            print(w, "  mov qword ptr ", .{});
+            destination.write_operand(w);
+            print(w, ", rax\n", .{});
         },
         .slice_expr => |slice_expr| {
             try gen_slice_expr_to_rax_rdx(context, w, slice_expr);
@@ -1280,7 +1300,7 @@ fn gen_store_expr_at(
                 print(w, ", {s}\n", .{register_for_size(destination_type.size)});
             }
         },
-        .unary, .binary, .cast, .address_of => {
+        .unary, .binary, .cast, .syscall, .address_of => {
             try gen_expr_to_rax(context, w, expr);
             print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
             destination.write_operand(w);
@@ -1398,10 +1418,7 @@ fn gen_store_expr_to_saved_address(
                     }
                 },
                 .slice => {
-                    const temp_offset = if (string_bytes.len > 0)
-                        std.mem.alignForward(usize, context.current_offset + string_bytes.len, 1)
-                    else
-                        context.current_offset;
+                    const temp_offset = std.mem.alignForward(usize, context.current_offset + string_bytes.len + 1, 1);
                     context.current_offset = temp_offset;
                     const temp_location = StackLocation.rbp_minus(temp_offset);
                     for (string_bytes, 0..) |byte_value, index| {
@@ -1410,11 +1427,20 @@ fn gen_store_expr_to_saved_address(
                         byte_slot.write_operand(w);
                         print(w, ", {}\n", .{byte_value});
                     }
+                    const nul_slot = temp_location.at_byte_offset(string_bytes.len);
+                    print(w, "  mov byte ptr ", .{});
+                    nul_slot.write_operand(w);
+                    print(w, ", 0\n", .{});
                     print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
                     gen_store_slice_header_to_saved(w, destination_offset, string_bytes.len);
                 },
                 else => panic("str stored into unsupported type {s}", .{destination_type.name}),
             }
+        },
+        .cstr => {
+            try gen_expr_to_rax(context, w, expr);
+            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+            print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
         },
         .slice_expr => |slice_expr| {
             try gen_slice_expr_to_rax_rdx(context, w, slice_expr);
@@ -1517,7 +1543,7 @@ fn gen_store_expr_to_saved_address(
                 });
             }
         },
-        .unary, .binary, .cast, .address_of => {
+        .unary, .binary, .cast, .syscall, .address_of => {
             try gen_expr_to_rax(context, w, expr);
             print(w, "  mov rcx, qword ptr [rsp]\n", .{});
             print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
@@ -1526,6 +1552,38 @@ fn gen_store_expr_to_saved_address(
                 register_for_size(destination_type.size),
             });
         },
+    }
+}
+
+fn gen_zero_bytes(w: *Writer, destination: StackLocation, size: usize) void {
+    if (size == 0) return;
+    if (size >= 64) {
+        print(w, "  lea rdi, ", .{});
+        destination.write_operand(w);
+        print(w, "\n", .{});
+        print(w, "  xor eax, eax\n", .{});
+        print(w, "  mov rcx, {}\n", .{size});
+        print(w, "  rep stosb\n", .{});
+        return;
+    }
+    var offset: usize = 0;
+    while (offset + 8 <= size) : (offset += 8) {
+        const slot = destination.at_byte_offset(offset);
+        print(w, "  mov qword ptr ", .{});
+        slot.write_operand(w);
+        print(w, ", 0\n", .{});
+    }
+    while (offset + 4 <= size) : (offset += 4) {
+        const slot = destination.at_byte_offset(offset);
+        print(w, "  mov dword ptr ", .{});
+        slot.write_operand(w);
+        print(w, ", 0\n", .{});
+    }
+    while (offset < size) : (offset += 1) {
+        const slot = destination.at_byte_offset(offset);
+        print(w, "  mov byte ptr ", .{});
+        slot.write_operand(w);
+        print(w, ", 0\n", .{});
     }
 }
 
@@ -1995,6 +2053,22 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
             const value: u8 = if (bool_expr.value) 1 else 0;
             print(w, "  mov rax, {}\n", .{value});
         },
+        .cstr => |string_bytes| {
+            const temp_offset = std.mem.alignForward(usize, context.current_offset + string_bytes.len + 1, 1);
+            context.current_offset = temp_offset;
+            const temp_location = StackLocation.rbp_minus(temp_offset);
+            for (string_bytes, 0..) |byte_value, index| {
+                const byte_slot = temp_location.at_byte_offset(index);
+                print(w, "  mov byte ptr ", .{});
+                byte_slot.write_operand(w);
+                print(w, ", {}\n", .{byte_value});
+            }
+            const nul_slot = temp_location.at_byte_offset(string_bytes.len);
+            print(w, "  mov byte ptr ", .{});
+            nul_slot.write_operand(w);
+            print(w, ", 0\n", .{});
+            print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+        },
         .field_access => |field_access| {
             const base_type_id = resolve_context_expr_type_id(context, field_access.object.*);
             const base_type = context.sema_result.get_type(base_type_id);
@@ -2065,6 +2139,9 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         .cast => |cast_expr| {
             try gen_cast_expr_to_rax(context, w, cast_expr);
         },
+        .syscall => |syscall_expr| {
+            try gen_syscall_expr_to_rax(context, w, syscall_expr);
+        },
         .binary => |binary| {
             try gen_binary_expr_to_rax(context, w, binary);
         },
@@ -2078,6 +2155,34 @@ fn gen_unary_expr_to_rax(context: *CodegenContext, w: *Writer, unary: UnaryExpr)
         .negate => print(w, "  neg rax\n", .{}),
         .not_ => print(w, "  xor eax, 1\n", .{}),
     }
+}
+
+fn gen_syscall_expr_to_rax(context: *CodegenContext, w: *Writer, syscall_expr: SyscallExpr) error{OutOfMemory}!void {
+    const spec = lookup_syscall(syscall_expr.name) orelse
+        panic("syscall #{s} not found in codegen", .{syscall_expr.name});
+    const arg_count = syscall_expr.args.items.len;
+    assert(arg_count <= SYSCALL_ARG_REGISTERS.len);
+
+    const arg_save_size = std.mem.alignForward(usize, arg_count * 8, 16);
+    if (arg_save_size > 0) {
+        print(w, "  sub rsp, {}\n", .{arg_save_size});
+    }
+
+    for (syscall_expr.args.items, 0..) |argument_expr, index| {
+        try gen_expr_to_rax(context, w, argument_expr);
+        print(w, "  mov qword ptr [rsp + {}], rax\n", .{index * 8});
+    }
+
+    for (0..arg_count) |index| {
+        print(w, "  mov {s}, qword ptr [rsp + {}]\n", .{ SYSCALL_ARG_REGISTERS[index], index * 8 });
+    }
+
+    if (arg_save_size > 0) {
+        print(w, "  add rsp, {}\n", .{arg_save_size});
+    }
+
+    print(w, "  mov rax, {}\n", .{spec.number});
+    print(w, "  syscall\n", .{});
 }
 
 fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExpr) error{OutOfMemory}!void {
@@ -2268,22 +2373,6 @@ fn gen_fn_call_expr(
     const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
         panic("function {s} not found in codegen", .{fn_call.name});
 
-    if (is_builtin_put_char(fn_call.name)) {
-        const parameter_type_id = context.sema_result.resolve_type_expr(fn_sign.args.items[0].type_) orelse
-            panic("parameter type not found in codegen", .{});
-        print(w, "  sub rsp, 16\n", .{});
-        try gen_store_expr_at(
-            context,
-            w,
-            StackLocation.rsp_plus(0),
-            parameter_type_id,
-            fn_call.args.items[0],
-        );
-        print(w, "  call put_char\n", .{});
-        print(w, "  add rsp, 16\n", .{});
-        return;
-    }
-
     const argument_stack_size = std.mem.alignForward(usize, fn_sign.args.items.len * 8, 16);
 
     const return_type_id: ?TypeId = if (fn_sign.return_type) |return_type|
@@ -2404,9 +2493,10 @@ test "codegen simple if without else" {
     const alloc = arena.allocator();
 
     const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn sink(c: u8) {}
         \\fn main() {
         \\    if true {
-        \\        put_char(65);
+        \\        sink(65);
         \\    }
         \\}
     );
@@ -2423,13 +2513,14 @@ test "codegen if elseif else" {
     const alloc = arena.allocator();
 
     const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn sink(c: u8) {}
         \\fn main() {
         \\    if false {
-        \\        put_char(65);
+        \\        sink(65);
         \\    } elseif true {
-        \\        put_char(66);
+        \\        sink(66);
         \\    } else {
-        \\        put_char(67);
+        \\        sink(67);
         \\    }
         \\}
     );
@@ -2448,10 +2539,11 @@ test "codegen nested if generates unique labels" {
     const alloc = arena.allocator();
 
     const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn sink(c: u8) {}
         \\fn main() {
         \\    if true {
         \\        if false {
-        \\            put_char(65);
+        \\            sink(65);
         \\        }
         \\    }
         \\}
@@ -2499,7 +2591,8 @@ test "codegen struct init and field access" {
         \\fn main() {
         \\    var b: Box = @Box{ .ch = 65, .n = 1 };
         \\    if b.n {
-        \\        put_char(b.ch);
+        \\        var out: u8 = b.ch;
+        \\        #write(1, &out, 1);
         \\    }
         \\}
     );
@@ -2521,9 +2614,11 @@ test "codegen array string init and dynamic indexing" {
         \\    var message: [2]u8 = "Hi";
         \\    var numbers: [2]i32 = [10, 20];
         \\    var index: u64 = 1;
-        \\    put_char(message[0]);
+        \\    var first: u8 = message[0];
         \\    if numbers[index] {
-        \\        put_char(message[index]);
+        \\        var second: u8 = message[index];
+        \\        #write(1, &first, 1);
+        \\        #write(1, &second, 1);
         \\    }
         \\}
     );
@@ -2544,12 +2639,13 @@ test "codegen while loop with break and continue" {
     const alloc = arena.allocator();
 
     const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn sink(c: u8) {}
         \\fn main() {
         \\    while true {
         \\        if false {
         \\            continue;
         \\        }
-        \\        put_char(65);
+        \\        sink(65);
         \\        break;
         \\    }
         \\}
@@ -2660,6 +2756,7 @@ test "codegen arithmetic, unary, comparison, and short-circuit operators" {
     const alloc = arena.allocator();
 
     const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn sink(c: u8) {}
         \\fn main() {
         \\    var a: i32 = (10 + 5) * 2 - 6 / 3 + 7 % 4;
         \\    var b: i32 = -a;
@@ -2668,8 +2765,8 @@ test "codegen arithmetic, unary, comparison, and short-circuit operators" {
         \\    a = a + 1;
         \\    letters[index] = letters[index] + 1;
         \\    if b < a and !false or (a != 0) {
-        \\        put_char(60 + 5);
-        \\        put_char(letters[index + 1]);
+        \\        sink(60 + 5);
+        \\        sink(letters[index + 1]);
         \\    }
         \\}
     );
@@ -2705,7 +2802,7 @@ test "codegen const-ref function parameters and caller-destination return" {
         \\
         \\fn main() {
         \\    var result: u8 = pick(true, 1, 65);
-        \\    put_char(result);
+        \\    #write(1, &result, 1);
         \\}
     );
 
@@ -2743,10 +2840,12 @@ test "codegen const-ref lvalue passing, forwarding, aggregate return, and void e
         \\
         \\fn emit_box(box: Box) {
         \\    if box.code {
-        \\        put_char(box.letter);
+        \\        var ch: u8 = box.letter;
+        \\        #write(1, &ch, 1);
         \\        return;
         \\    }
-        \\    put_char(88);
+        \\    var fallback: u8 = 88;
+        \\    #write(1, &fallback, 1);
         \\}
         \\
         \\fn forward_box(box: Box) {
@@ -2804,12 +2903,14 @@ test "codegen slices, @slice, and runtime bounds checks" {
 
     const assembly_output = try test_compile_to_assembly(alloc,
         \\fn emit_first(items: []u8) {
-        \\    put_char(items[0]);
+        \\    var first: u8 = items[0];
+        \\    #write(1, &first, 1);
         \\}
         \\fn main() {
         \\    var bytes: [4]u8 = "ABCD";
         \\    var index: u64 = 2;
-        \\    put_char(bytes[index]);
+        \\    var ch: u8 = bytes[index];
+        \\    #write(1, &ch, 1);
         \\    var sub: []u8 = @slice(bytes, 1, 3);
         \\    emit_first(sub);
         \\}
@@ -2838,9 +2939,10 @@ test "codegen @cast runtime range checks" {
         \\    var d: i64 = @cast(i64, c);
         \\    var e: i32 = @cast(i32, d);
         \\    var f: i32 = @cast(i32, c);
-        \\    put_char(b);
+        \\    #write(1, &b, 1);
         \\    if e == f {
-        \\        put_char(66);
+        \\        var ok: u8 = 66;
+        \\        #write(1, &ok, 1);
         \\    }
         \\}
     );
@@ -2854,4 +2956,54 @@ test "codegen @cast runtime range checks" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsxd rcx, eax\n  cmp rax, rcx\n  jne __cast_check_fail\n") != null);
     // u64 -> i32 checks unsigned <= 2147483647
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, 2147483647\n  ja __cast_check_fail\n") != null);
+}
+
+test "codegen linux syscalls x86-64 ABI and no builtin put_char" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
+        \\    mem[0] = 65;
+        \\    #write(1, mem, 1);
+        \\    #munmap(mem, 4096);
+        \\    #exit(0);
+        \\}
+    );
+
+    // Builtin put_char assembly stub must no longer be emitted
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "put_char:") == null);
+    // #mmap loads all 6 Linux x86-64 syscall argument registers and invokes syscall 9
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rdi, qword ptr [rsp + 0]\n  mov rsi, qword ptr [rsp + 8]\n  mov rdx, qword ptr [rsp + 16]\n  mov r10, qword ptr [rsp + 24]\n  mov r8, qword ptr [rsp + 32]\n  mov r9, qword ptr [rsp + 40]\n  add rsp, 48\n  mov rax, 9\n  syscall\n") != null);
+    // #write uses syscall 1
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 1\n  syscall\n") != null);
+    // #munmap uses syscall 11
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 11\n  syscall\n") != null);
+    // #exit uses syscall 60
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 60\n  syscall\n") != null);
+}
+
+test "codegen c-string literals and zero-initialized declarations" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var small_buf: [16]u8;
+        \\    var large_buf: [128]u8;
+        \\    var fd: i32 = #open(c"hi", 0, 0);
+        \\    #read(fd, &small_buf[0], small_buf.len);
+        \\    #read(fd, &large_buf[0], large_buf.len);
+        \\}
+    );
+
+    // Small uninitialized buffer zeroed via qword stores
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov qword ptr [rbp - 16], 0\n  mov qword ptr [rbp - 8], 0\n") != null);
+    // Large uninitialized buffer zeroed via rep stosb
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  xor eax, eax\n  mov rcx, 128\n  rep stosb\n") != null);
+    // c"hi" stores 'h', 'i', and trailing NUL byte 0
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 151], 104\n  mov byte ptr [rbp - 150], 105\n  mov byte ptr [rbp - 149], 0\n  lea rax, [rbp - 151]\n") != null);
 }

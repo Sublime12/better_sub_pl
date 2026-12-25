@@ -136,11 +136,11 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .paren;
             },
-            .assign, .comma, .dot, .semicolon, .colon, .none, .at, .ampersand, .end => |t| {
+            .assign, .comma, .dot, .semicolon, .colon, .none, .at, .hash, .ampersand, .end => |t| {
                 l.token = t;
                 l.tokenType = .other;
             },
-            .id, .int, .float, .bool_, .str => |t| {
+            .id, .int, .float, .bool_, .str, .cstr => |t| {
                 l.token = t;
                 l.tokenType = .primary;
             },
@@ -308,6 +308,11 @@ pub const Lexer = struct {
                 l.set_token(.at);
                 return true;
             },
+            '#' => {
+                l.clear_append_symbol(x);
+                l.set_token(.hash);
+                return true;
+            },
             '&' => {
                 l.clear_append_symbol(x);
                 l.set_token(.ampersand);
@@ -322,6 +327,16 @@ pub const Lexer = struct {
                 return true;
             },
             else => {},
+        }
+
+        if (x == 'c' and l.current_char() == '"') {
+            _ = l.next_char();
+            const nb = l.countDComma();
+            l.name.clear(l.cursor.pos - 1);
+
+            l.lexString(nb);
+            l.set_token(.cstr);
+            return true;
         }
 
         if (isSymbol(x)) {
@@ -490,7 +505,7 @@ pub const Lexer = struct {
     }
 
     fn start_with_comment(l: *Lexer) bool {
-        return l.current_char() == '#';
+        return l.current_char() == '/' and l.peek_next_char() == '/';
     }
 
     fn is_ln(c: u8) bool {
@@ -546,6 +561,7 @@ const TokenKind = enum {
     bool_,
     id,
     str,
+    cstr,
 
     // others
     comma,
@@ -553,6 +569,7 @@ const TokenKind = enum {
     semicolon,
     colon,
     at,
+    hash,
     ampersand,
     none,
     end,
@@ -595,11 +612,13 @@ const TokenKind = enum {
             .bool_ => "bool",
             .id => "identifier",
             .str => "str",
+            .cstr => "cstr",
             .comma => ",",
             .dot => ".",
             .semicolon => ";",
             .colon => ":",
             .at => "@",
+            .hash => "#",
             .ampersand => "&",
             .none => "none",
             .end => "end",
@@ -643,7 +662,7 @@ test "lex string" {
         //       x                  x        x    x
         \\ """"""bon "abc" x"""""" "amis "
         \\ ""a""
-        \\ # the lexer must ignore this line
+        \\ // the lexer must ignore this line
         \\ "a\n"
     ;
     var l = Lexer.init(source_code, "test.zig");
@@ -1234,6 +1253,73 @@ test "lex slice type and @slice expression" {
     try expectEqual(.int, l.token);
     l.nexti();
     try expectEqual(.cparen, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex // comments, division, and #syscall tokens" {
+    const source_code =
+        \\// comment line
+        \\10 / 2 // trailing comment
+        \\#write(1, buf, len)
+    ;
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectEqual(@as(?i64, 10), l.integer_value);
+    try expectEqual(.int, l.token);
+    l.nexti();
+    try expectEqual(.div, l.token);
+    l.nexti();
+    try expectEqual(@as(?i64, 2), l.integer_value);
+    try expectEqual(.int, l.token);
+
+    l.nexti();
+    try expectStrings("#", l.name.as_str(l.content));
+    try expectEqual(.hash, l.token);
+    l.nexti();
+    try expectStrings("write", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+    l.nexti();
+    try expectEqual(.oparen, l.token);
+    l.nexti();
+    try expectEqual(@as(?i64, 1), l.integer_value);
+    try expectEqual(.int, l.token);
+    l.nexti();
+    try expectEqual(.comma, l.token);
+    l.nexti();
+    try expectStrings("buf", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+    l.nexti();
+    try expectEqual(.comma, l.token);
+    l.nexti();
+    try expectStrings("len", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+    l.nexti();
+    try expectEqual(.cparen, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex c-string literals without colliding with c identifiers" {
+    const source_code =
+        \\c"hello.txt" c count
+    ;
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectStrings("hello.txt", l.name.as_str(l.content));
+    try expectEqual(.cstr, l.token);
+
+    l.nexti();
+    try expectStrings("c", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectStrings("count", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

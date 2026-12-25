@@ -1,14 +1,14 @@
 fn main() {
     if true {
-        put_char(65);
+        #write(1, c"A", 1);
     }
     if false {
-        put_char(88);
+        #write(1, c"X", 1);
     }
     if 1 {
-        put_char(66);
+        #write(1, c"B", 1);
     }
     if 0 {
-        put_char(89);
+        #write(1, c"Y", 1);
     }
 }

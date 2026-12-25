@@ -2,72 +2,76 @@ fn main() {
     var a: i32 = 2 + 3 * 4;
     var b: i32 = (2 + 3) * 4;
     var c: i32 = 100 - 30 - 5;
-    put_char(@cast(u8, c));
+    var c_byte: u8 = @cast(u8, c);
+    #write(1, &c_byte, 1);
 
     var d: i32 = (a + b) * 2 - 2;
-    put_char(@cast(u8, d));
+    var d_byte: u8 = @cast(u8, d);
+    #write(1, &d_byte, 1);
 
     var quotient: i32 = 200 / 3;
     var remainder: i32 = 200 % 3;
     var letter_c: u8 = @cast(u8, quotient + remainder - 1);
-    put_char(letter_c);
+    #write(1, &letter_c, 1);
 
     var negated: i32 = -5;
     var positive: i32 = -negated + 63;
-    put_char(@cast(u8, positive));
+    var positive_byte: u8 = @cast(u8, positive);
+    #write(1, &positive_byte, 1);
 
     if -7 / 2 == -3 and -7 % 2 == -1 {
-        put_char(60 + 9);
+        var letter_e: u8 = 60 + 9;
+        #write(1, &letter_e, 1);
     }
 
     if 3 < 4 and 4 <= 4 and 5 > 4 and 5 >= 5 and 7 != 8 and (true == true) and (true != false) {
-        put_char(70);
+        #write(1, c"F", 1);
     }
 
     if 4 < 3 or 5 <= 4 or 3 > 4 or 4 >= 5 or 7 == 8 or 7 != 7 {
-        put_char(88);
+        #write(1, c"X", 1);
     }
 
     var flag: bool = false;
     if !flag and not (3 > 5) and !!true {
-        put_char(71);
+        #write(1, c"G", 1);
     }
 
     if true or false and false {
-        put_char(72);
+        #write(1, c"H", 1);
     }
 
     if (true or false) and false {
-        put_char(88);
+        #write(1, c"X", 1);
     }
 
     var zero: i32 = 0;
     if false and (10 / zero == 1) {
-        put_char(88);
+        #write(1, c"X", 1);
     } else {
-        put_char(73);
+        #write(1, c"I", 1);
     }
 
     if true or (10 / zero == 1) {
-        put_char(74);
+        #write(1, c"J", 1);
     }
 
     var letters: [4]u8 = "KLMN";
     var index: u64 = 1;
-    put_char(letters[index - 1]);
-    put_char(letters[index]);
-    put_char(letters[index * 2]);
+    #write(1, &letters[index - 1], 1);
+    #write(1, &letters[index], 1);
+    #write(1, &letters[index * 2], 1);
 
     var numbers: [2]i32 = [10, 20];
     var flags: [2]bool = [true, false];
     if -numbers[0] == -10 and !flags[1] {
-        put_char(letters[index + 2]);
+        #write(1, &letters[index + 2], 1);
     }
 
     var letter_o: u8 = 78;
     letter_o = letter_o + 1;
-    put_char(letter_o);
+    #write(1, &letter_o, 1);
 
     letters[index] = letters[index] + 4;
-    put_char(letters[index]);
+    #write(1, &letters[index], 1);
 }

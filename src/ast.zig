@@ -297,7 +297,9 @@ const ExprTag = enum {
     unary,
     binary,
     fn_call,
+    syscall,
     str,
+    cstr,
     var_,
     struct_init,
     field_access,
@@ -335,6 +337,24 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_syscall(
+        name: []const u8,
+        args: std.ArrayList(Expr),
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .syscall = .{
+                .name = name,
+                .args = args,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn create_str(
         content: []const u8,
         file_path: []const u8,
@@ -343,6 +363,20 @@ pub const Expr = struct {
     ) Expr {
         return .{
             .as = .{ .str = content },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
+    pub fn create_cstr(
+        content: []const u8,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .cstr = content },
             .file_path = file_path,
             .cursor = cursor,
             .file_content = file_content,
@@ -572,7 +606,9 @@ pub const Expr = struct {
     pub fn print(self: Self, w: *Writer) void {
         switch (self.as) {
             .str => |str| w.print("\"{s}\"", .{str}) catch unreachable,
+            .cstr => |cstr| w.print("c\"{s}\"", .{cstr}) catch unreachable,
             .fn_call => |fn_call| fn_call.print(w),
+            .syscall => |syscall_expr| syscall_expr.print(w),
             .var_ => |var_| w.print("{s}", .{var_}) catch unreachable,
             .arith => |arith| {
                 w.print("{}", .{arith.int_value}) catch unreachable;
@@ -600,7 +636,9 @@ pub const ExprAs = union(ExprTag) {
     unary: UnaryExpr,
     binary: BinaryExpr,
     fn_call: FnCallExpr,
+    syscall: SyscallExpr,
     str: []const u8,
+    cstr: []const u8,
     var_: []const u8,
     struct_init: StructInitExpr,
     field_access: FieldAccessExpr,
@@ -839,6 +877,24 @@ pub const FnCallExpr = struct {
     }
 };
 
+pub const SyscallExpr = struct {
+    const Self = @This();
+
+    name: []const u8,
+    args: std.ArrayList(Expr),
+
+    pub fn print(self: Self, w: *Writer) void {
+        w.print("#{s}(", .{self.name}) catch unreachable;
+        for (self.args.items, 0..) |arg, index| {
+            arg.print(w);
+            if (index < self.args.items.len - 1) {
+                w.print(", ", .{}) catch unreachable;
+            }
+        }
+        w.print(")", .{}) catch unreachable;
+    }
+};
+
 const StmtTag = enum {
     declare_and_assign,
     assign,
@@ -866,7 +922,7 @@ pub const Stmt = union(StmtTag) {
     pub fn create_declare_and_assign(
         var_: []const u8,
         type_: TypeExpr,
-        value: Expr,
+        value: ?Expr,
     ) Stmt {
         return .{ .declare_and_assign = .{
             .var_ = var_,
@@ -976,14 +1032,16 @@ const DeclareAndAssignStmt = struct {
 
     var_: []const u8,
     type_: TypeExpr,
-    value: Expr,
+    value: ?Expr,
 
     pub fn print(self: Self, w: *Writer, indent: usize) void {
         print_nindent(w, indent);
         w.print("var {s}: ", .{self.var_}) catch unreachable;
         self.type_.print(w);
-        w.print(" = ", .{}) catch unreachable;
-        self.value.print(w);
+        if (self.value) |value| {
+            w.print(" = ", .{}) catch unreachable;
+            value.print(w);
+        }
         w.print(";", .{}) catch unreachable;
     }
 };

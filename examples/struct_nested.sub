@@ -20,13 +20,13 @@ fn main() {
     };
 
     if o1.inner.flag {
-        put_char(o1.inner.first);
-        put_char(o1.inner.second);
-        put_char(o1.tag);
+        #write(1, &o1.inner.first, 1);
+        #write(1, &o1.inner.second, 1);
+        #write(1, &o1.tag, 1);
     }
 
     var copied: Inner = o1.inner;
-    put_char(copied.first);
+    #write(1, &copied.first, 1);
 
     var in2: Inner = @Inner{
         .first = 88,
@@ -39,9 +39,9 @@ fn main() {
     };
 
     if o2.inner.flag {
-        put_char(o2.inner.first);
+        #write(1, &o2.inner.first, 1);
     } else {
-        put_char(o2.inner.second);
-        put_char(o2.tag);
+        #write(1, &o2.inner.second, 1);
+        #write(1, &o2.tag, 1);
     }
 }

@@ -10,45 +10,45 @@ struct Holder {
 fn main() {
     var letter: u8 = 65;
     letter = 66;
-    put_char(letter);
+    #write(1, &letter, 1);
 
     var flag: bool = false;
     flag = true;
     if flag {
         letter = 67;
     }
-    put_char(letter);
+    #write(1, &letter, 1);
 
     var entry: Entry = @Entry{ .letter = 68, .enabled = false };
     entry.letter = 69;
     entry.enabled = true;
     if entry.enabled {
-        put_char(entry.letter);
+        #write(1, &entry.letter, 1);
     }
 
     var other_entry: Entry = @Entry{ .letter = 70, .enabled = true };
     entry = other_entry;
-    put_char(entry.letter);
+    #write(1, &entry.letter, 1);
 
     entry = @Entry{ .letter = 71, .enabled = true };
-    put_char(entry.letter);
+    #write(1, &entry.letter, 1);
 
     var letters: [3]u8 = [72, 73, 74];
     letters[1] = 75;
-    put_char(letters[1]);
+    #write(1, &letters[1], 1);
 
     letters = "LMN";
-    put_char(letters[0]);
-    put_char(letters[2]);
+    #write(1, &letters[0], 1);
+    #write(1, &letters[2], 1);
 
     var backup: [3]u8 = [79, 80, 81];
     letters = backup;
-    put_char(letters[1]);
+    #write(1, &letters[1], 1);
 
     var left_index: u64 = 0;
     var right_index: u64 = 2;
     letters[left_index] = letters[right_index];
-    put_char(letters[0]);
+    #write(1, &letters[0], 1);
 
     var grid: [2][2]u8 = [
         "RS",
@@ -57,14 +57,14 @@ fn main() {
     var row: u64 = 1;
     var column: u64 = 0;
     grid[row][column] = 86;
-    put_char(grid[1][0]);
+    #write(1, &grid[1][0], 1);
 
     grid[row] = "WX";
-    put_char(grid[1][1]);
+    #write(1, &grid[1][1], 1);
 
     var zero: u64 = 0;
     grid[zero] = grid[row];
-    put_char(grid[0][0]);
+    #write(1, &grid[0][0], 1);
 
     var holder: Holder = @Holder{
         .entries = [
@@ -74,23 +74,23 @@ fn main() {
     };
     holder.entries[row] = @Entry{ .letter = letters[right_index], .enabled = true };
     if holder.entries[1].enabled {
-        put_char(holder.entries[1].letter);
+        #write(1, &holder.entries[1].letter, 1);
     }
 
     holder.entries[zero] = holder.entries[row];
     holder.entries[zero].letter = 89;
     if holder.entries[0].enabled {
-        put_char(holder.entries[0].letter);
+        #write(1, &holder.entries[0].letter, 1);
     }
-    put_char(holder.entries[1].letter);
+    #write(1, &holder.entries[1].letter, 1);
 
     row = 0;
     holder.entries[row].letter = 90;
-    put_char(holder.entries[0].letter);
+    #write(1, &holder.entries[0].letter, 1);
 
     grid[row] = [65, 66];
-    put_char(grid[0][0]);
-    put_char(grid[0][1]);
+    #write(1, &grid[0][0], 1);
+    #write(1, &grid[0][1], 1);
 
     var words: [2][5]u8 = [
         "12345",
@@ -99,10 +99,10 @@ fn main() {
     var template: [5]u8 = "Hello";
     var target_word: u64 = 1;
     words[target_word] = template;
-    put_char(words[1][0]);
-    put_char(words[1][4]);
+    #write(1, &words[1][0], 1);
+    #write(1, &words[1][4], 1);
 
     words[zero] = words[target_word];
-    put_char(words[0][0]);
-    put_char(words[0][4]);
+    #write(1, &words[0][0], 1);
+    #write(1, &words[0][4], 1);
 }

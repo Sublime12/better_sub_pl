@@ -3,33 +3,34 @@ fn main() {
     var b: i32 = @cast(i32, a);
     var c: i64 = @cast(i64, b);
     var d: u64 = @cast(u64, c);
-    put_char(@cast(u8, d));
+    var back: u8 = @cast(u8, d);
+    #write(1, &back, 1);
 
     var max_byte: u64 = 255;
     var byte_val: u8 = @cast(u8, max_byte);
     if byte_val == 255 {
-        put_char(66);
+        #write(1, c"B", 1);
     }
 
     var min_i32_as_i64: i64 = -2147483648;
     var min_i32: i32 = @cast(i32, min_i32_as_i64);
     if min_i32 == -2147483648 {
-        put_char(67);
+        #write(1, c"C", 1);
     }
 
     var max_i32_as_u64: u64 = 2147483647;
     var max_i32: i32 = @cast(i32, max_i32_as_u64);
     if max_i32 == 2147483647 {
-        put_char(68);
+        #write(1, c"D", 1);
     }
 
     var signed_index: i32 = 2;
     var letters: [4]u8 = "EFGH";
-    put_char(letters[@cast(u64, signed_index)]);
+    #write(1, &letters[@cast(u64, signed_index)], 1);
 
     var big_u64: u64 = 5000000000;
     var big_i64: i64 = @cast(i64, big_u64);
     if big_i64 == 5000000000 {
-        put_char(72);
+        #write(1, c"H", 1);
     }
 }

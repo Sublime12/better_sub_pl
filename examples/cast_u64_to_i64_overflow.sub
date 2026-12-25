@@ -3,6 +3,6 @@ fn main() {
     var huge: u64 = zero - 1;
     var bad: i64 = @cast(i64, huge);
     if bad == 0 {
-        put_char(65);
+        #write(1, c"A", 1);
     }
 }

@@ -1,5 +1,5 @@
 fn main() {
     var bytes: [4]u8 = "ABCD";
     var sub: []u8 = @slice(bytes, 1, 3);
-    put_char(sub[2]);
+    #write(1, &sub[2], 1);
 }

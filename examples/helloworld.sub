@@ -1,4 +1,5 @@
 fn main() {
-    # do the assembly syscall
-    put_char(65);
+    // write 'A' to stdout using Linux #write syscall
+    var letter: u8 = 65;
+    #write(1, &letter, 1);
 }

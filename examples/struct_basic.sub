@@ -18,12 +18,12 @@ fn main() {
     var b3: CharBox = b1;
 
     if b1.active {
-        put_char(b1.ch);
+        #write(1, &b1.ch, 1);
     }
     if b2.active {
-        put_char(b2.ch);
+        #write(1, &b2.ch, 1);
     }
     if b3.code {
-        put_char(b3.ch);
+        #write(1, &b3.ch, 1);
     }
 }

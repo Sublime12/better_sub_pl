@@ -13,6 +13,7 @@ const assert = std.debug.assert;
 pub const TypeExprTag = enum {
     named,
     array,
+    pointer,
 };
 
 pub const ArrayTypeExpr = struct {
@@ -20,9 +21,14 @@ pub const ArrayTypeExpr = struct {
     length: usize,
 };
 
+pub const PointerTypeExpr = struct {
+    pointee_type: *TypeExpr,
+};
+
 pub const TypeExprAs = union(TypeExprTag) {
     named: []const u8,
     array: ArrayTypeExpr,
+    pointer: PointerTypeExpr,
 };
 
 pub const TypeExpr = struct {
@@ -65,6 +71,22 @@ pub const TypeExpr = struct {
         };
     }
 
+    pub fn create_pointer(
+        pointee_type: *TypeExpr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) TypeExpr {
+        return .{
+            .as = .{ .pointer = .{
+                .pointee_type = pointee_type,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn create_builtin(name: []const u8) TypeExpr {
         return .{
             .as = .{ .named = name },
@@ -77,6 +99,10 @@ pub const TypeExpr = struct {
             .array => |array_type| {
                 w.print("[{}]", .{array_type.length}) catch unreachable;
                 array_type.element_type.print(w);
+            },
+            .pointer => |pointer_type| {
+                w.print("*", .{}) catch unreachable;
+                pointer_type.pointee_type.print(w);
             },
         }
     }
@@ -251,6 +277,8 @@ const ExprTag = enum {
     field_access,
     array_init,
     index_access,
+    address_of,
+    deref,
 };
 
 pub const Expr = struct {
@@ -308,13 +336,13 @@ pub const Expr = struct {
     }
 
     pub fn create_int(
-        integer: i32,
+        integer: i64,
         file_path: []const u8,
         cursor: Cursor,
         file_content: []const u8,
     ) Expr {
         return .{
-            .as = .{ .arith = .{ .i32_value = integer } },
+            .as = .{ .arith = .{ .int_value = integer } },
             .file_path = file_path,
             .cursor = cursor,
             .file_content = file_content,
@@ -443,13 +471,45 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_address_of(
+        operand: *Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .address_of = .{
+                .operand = operand,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
+    pub fn create_deref(
+        operand: *Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .deref = .{
+                .operand = operand,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn print(self: Self, w: *Writer) void {
         switch (self.as) {
             .str => |str| w.print("\"{s}\"", .{str}) catch unreachable,
             .fn_call => |fn_call| fn_call.print(w),
             .var_ => |var_| w.print("{s}", .{var_}) catch unreachable,
             .arith => |arith| {
-                w.print("{}", .{arith.i32_value}) catch unreachable;
+                w.print("{}", .{arith.int_value}) catch unreachable;
             },
             .bool_ => |bool_expr| w.print("{}", .{bool_expr.value}) catch unreachable,
             .unary => |unary| unary.print(w),
@@ -458,6 +518,8 @@ pub const Expr = struct {
             .field_access => |field_access| field_access.print(w),
             .array_init => |array_init| array_init.print(w),
             .index_access => |index_access| index_access.print(w),
+            .address_of => |address_of| address_of.print(w),
+            .deref => |deref| deref.print(w),
         }
     }
 };
@@ -476,6 +538,8 @@ pub const ExprAs = union(ExprTag) {
     field_access: FieldAccessExpr,
     array_init: ArrayInitExpr,
     index_access: IndexAccessExpr,
+    address_of: AddressOfExpr,
+    deref: DerefExpr,
 };
 
 pub const UnaryOp = enum {
@@ -548,13 +612,36 @@ pub const BinaryExpr = struct {
 };
 
 const ArithTag = enum {
-    i32_value,
+    int_value,
     u8_t,
 };
 
 const ArithExpr = union(ArithTag) {
-    i32_value: i32,
+    int_value: i64,
     u8_t: u8,
+};
+
+pub const AddressOfExpr = struct {
+    const Self = @This();
+
+    operand: *Expr,
+
+    pub fn print(self: Self, w: *Writer) void {
+        w.print("(&", .{}) catch unreachable;
+        self.operand.print(w);
+        w.print(")", .{}) catch unreachable;
+    }
+};
+
+pub const DerefExpr = struct {
+    const Self = @This();
+
+    operand: *Expr,
+
+    pub fn print(self: Self, w: *Writer) void {
+        self.operand.print(w);
+        w.print(".*", .{}) catch unreachable;
+    }
 };
 
 const BoolExpr = struct {

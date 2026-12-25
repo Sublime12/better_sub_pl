@@ -42,6 +42,15 @@ fn parse_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
 }
 
 fn parse_type(l: *Lexer, alloc: Allocator) error{OutOfMemory}!TypeExpr {
+    if (l.token == .prod) {
+        const cursor = l.previous_cursor;
+        l.eat(.prod);
+
+        const pointee_type = try alloc.create(TypeExpr);
+        pointee_type.* = try parse_type(l, alloc);
+        return TypeExpr.create_pointer(pointee_type, l.file_path, cursor, l.content);
+    }
+
     if (l.token == .obracket) {
         const cursor = l.previous_cursor;
         l.eat(.obracket);
@@ -143,7 +152,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
                     panic("void return type must not be mentioned", .{});
                 }
             },
-            .array => {},
+            .array, .pointer => {},
         }
         return_type = parsed_return_type;
     }
@@ -385,6 +394,15 @@ fn parse_multiplicative_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Exp
 }
 
 fn parse_unary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    if (l.token == .ampersand) {
+        const operator_cursor = l.previous_cursor;
+        l.eat(.ampersand);
+
+        const operand_expr = try alloc.create(Expr);
+        operand_expr.* = try parse_unary_expr(l, alloc);
+        return Expr.create_address_of(operand_expr, l.file_path, operator_cursor, l.content);
+    }
+
     if (l.token == .minus or l.token == .not_) {
         const operator: UnaryOp = if (l.token == .minus) .negate else .not_;
         const operator_cursor = l.previous_cursor;
@@ -404,20 +422,34 @@ fn parse_postfix_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     while (l.token == .dot or l.token == .obracket) {
         if (l.token == .dot) {
             l.eat(.dot);
-            l.expect(.id);
-            const field_name = l.name.as_str(l.content);
-            const field_cursor = l.previous_cursor;
-            l.eat(.id);
+            if (l.token == .prod) {
+                const deref_cursor = l.previous_cursor;
+                l.eat(.prod);
 
-            const object_expr = try alloc.create(Expr);
-            object_expr.* = expr;
-            expr = Expr.create_field_access(
-                object_expr,
-                field_name,
-                l.file_path,
-                field_cursor,
-                l.content,
-            );
+                const object_expr = try alloc.create(Expr);
+                object_expr.* = expr;
+                expr = Expr.create_deref(
+                    object_expr,
+                    l.file_path,
+                    deref_cursor,
+                    l.content,
+                );
+            } else {
+                l.expect(.id);
+                const field_name = l.name.as_str(l.content);
+                const field_cursor = l.previous_cursor;
+                l.eat(.id);
+
+                const object_expr = try alloc.create(Expr);
+                object_expr.* = expr;
+                expr = Expr.create_field_access(
+                    object_expr,
+                    field_name,
+                    l.file_path,
+                    field_cursor,
+                    l.content,
+                );
+            }
         } else {
             const index_cursor = l.previous_cursor;
             l.eat(.obracket);

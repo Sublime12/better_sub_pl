@@ -1,0 +1,94 @@
+struct Box {
+    letter: u8,
+    count: i64,
+}
+
+struct Slice {
+    ptr: *u8,
+    length: u64,
+}
+
+struct Holder {
+    letter: u8,
+    target: *Box,
+}
+
+fn bump(pointer: *i32, delta: i32) {
+    pointer.* = pointer.* + delta;
+}
+
+fn set_box_letter(box_pointer: *Box, letter: u8) {
+    box_pointer.*.letter = letter;
+}
+
+fn fill_letters(buffer: *u8, length: u64, start_letter: u8) {
+    var index: u64 = 0;
+    while index < length {
+        buffer[index] = start_letter + index;
+        index = index + 1;
+    }
+}
+
+fn print_slice(slice: Slice) {
+    var index: u64 = 0;
+    while index < slice.length {
+        put_char(slice.ptr[index]);
+        index = index + 1;
+    }
+}
+
+fn get_slot(buffer: *u8, index: u64) *u8 {
+    return &buffer[index];
+}
+
+fn main() {
+    var big_signed: i64 = 5000000000;
+    var sum_signed: i64 = big_signed + 5000000000;
+    if sum_signed == 10000000000 {
+        put_char(65);
+    }
+
+    var neg_signed: i64 = -big_signed;
+    if neg_signed < 0 and (sum_signed / 1000000000) == 10 {
+        put_char(66);
+    }
+
+    var big_unsigned: u64 = 10000000000;
+    if (big_unsigned % 1000000000) == 0 and big_unsigned > 5000000000 {
+        put_char(67);
+    }
+
+    var value: i32 = 60;
+    var pointer: *i32 = &value;
+    pointer.* = pointer.* + 8;
+    put_char(value);
+
+    bump(&value, 1);
+    put_char(value);
+
+    var box: Box = @Box{ .letter = 88, .count = 10000000000 };
+    set_box_letter(&box, 70);
+    put_char(box.letter);
+
+    var buffer: [5]u8 = "xxxxx";
+    fill_letters(&buffer[0], 5, 71);
+    var slice: Slice = @Slice{ .ptr = &buffer[0], .length = 5 };
+    print_slice(slice);
+
+    var box2: Box = @Box{ .letter = 76, .count = 2 };
+    var holder: Holder = @Holder{ .letter = 88, .target = &box2 };
+    put_char(holder.target.*.letter);
+
+    var pointer_copy: *i32 = &value;
+    var other_value: i32 = 1;
+    var other_pointer: *i32 = &other_value;
+    if pointer == pointer_copy {
+        put_char(77);
+    }
+    if pointer != other_pointer {
+        put_char(78);
+    }
+
+    get_slot(&buffer[0], 1).* = 79;
+    put_char(buffer[1]);
+}

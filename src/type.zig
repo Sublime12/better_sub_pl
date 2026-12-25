@@ -4,7 +4,9 @@ pub const TypeId = usize;
 
 pub const PrimitiveKind = enum {
     i32,
+    i64,
     u8,
+    u64,
     bool,
 };
 
@@ -31,10 +33,15 @@ pub const ArrayType = struct {
     length: usize,
 };
 
+pub const PointerType = struct {
+    pointee_type_id: TypeId,
+};
+
 pub const TypeKind = union(enum) {
     primitive: PrimitiveKind,
     struct_: StructType,
     array: ArrayType,
+    pointer: PointerType,
 };
 
 pub const Type = struct {

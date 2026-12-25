@@ -39,7 +39,7 @@ pub const Lexer = struct {
     token: TokenKind,
     tokenType: TokenType,
     integer_value: ?i128,
-    float_value: ?f32,
+    float_value: ?f64,
     bool_value: ?bool,
     previous_cursor: Cursor,
     cursor: Cursor,
@@ -407,7 +407,7 @@ pub const Lexer = struct {
                         l.name.extend();
                     }
 
-                    const number = std.fmt.parseFloat(f32, l.name.as_str(l.content)) catch {
+                    const number = std.fmt.parseFloat(f64, l.name.as_str(l.content)) catch {
                         panic("Expected float, found {s}", .{l.name.as_str(l.content)});
                     };
                     l.float_value = number;
@@ -732,21 +732,25 @@ test "lex integers" {
 
 test "lex floats" {
     const source_code =
-        \\ 123.14 0.0 4567.35
+        \\ 123.14 0.0 4567.35 3.141592653589793
     ;
     var l = Lexer.init(source_code, "test.zig");
 
     l.nexti();
-    try expectEqual(123.14, l.float_value);
+    try expectEqual(@as(?f64, 123.14), l.float_value);
     try expectEqual(.float, l.token);
 
     l.nexti();
-    try expectEqual(0.0, l.float_value);
+    try expectEqual(@as(?f64, 0.0), l.float_value);
     try expectEqual(.float, l.token);
 
     l.nexti();
     try expectStrings("4567.35", l.name.as_str(l.content));
-    try expectEqual(4567.35, l.float_value);
+    try expectEqual(@as(?f64, 4567.35), l.float_value);
+    try expectEqual(.float, l.token);
+
+    l.nexti();
+    try expectEqual(@as(?f64, 3.141592653589793), l.float_value);
     try expectEqual(.float, l.token);
 
     l.nexti();

@@ -519,6 +519,11 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         const location = make_location(l, l.previous_cursor);
         l.eat(.int);
         return Expr.create_int(integer, location);
+    } else if (l.token == .float) {
+        const value = l.float_value.?;
+        const location = make_location(l, l.previous_cursor);
+        l.eat(.float);
+        return Expr.create_float(value, location);
     } else if (l.token == .bool_) {
         const value = l.bool_value.?;
         const location = make_location(l, l.previous_cursor);

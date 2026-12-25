@@ -154,7 +154,7 @@ pub const SemaErr = error{
     TypeInferenceFailed,
 };
 
-pub const GenericStructTemplate = struct {
+pub const GenericTypeTemplate = struct {
     decl: StructDecl,
     location: SourceLocation,
 };
@@ -164,7 +164,7 @@ pub const GenericFnTemplate = struct {
     location: SourceLocation,
 };
 
-pub const StructInstantiation = struct {
+pub const TypeInstantiation = struct {
     template_name: []const u8,
     type_arg_ids: []const TypeId,
     type_id: TypeId,
@@ -180,9 +180,9 @@ pub const FnInstantiation = struct {
 pub const SemaResult = struct {
     types: std.ArrayList(Type),
     fn_names: std.ArrayList(FnSignature),
-    generic_structs: std.ArrayList(GenericStructTemplate),
+    generic_types: std.ArrayList(GenericTypeTemplate),
     generic_fns: std.ArrayList(GenericFnTemplate),
-    struct_instantiations: std.ArrayList(StructInstantiation),
+    type_instantiations: std.ArrayList(TypeInstantiation),
     fn_instantiations: std.ArrayList(FnInstantiation),
     monomorphized_fns: std.ArrayList(FnDecl),
 
@@ -190,16 +190,16 @@ pub const SemaResult = struct {
         return .{
             .types = .empty,
             .fn_names = .empty,
-            .generic_structs = .empty,
+            .generic_types = .empty,
             .generic_fns = .empty,
-            .struct_instantiations = .empty,
+            .type_instantiations = .empty,
             .fn_instantiations = .empty,
             .monomorphized_fns = .empty,
         };
     }
 
-    pub fn lookup_generic_struct(self: SemaResult, name: []const u8) ?GenericStructTemplate {
-        for (self.generic_structs.items) |template| {
+    pub fn lookup_generic_type(self: SemaResult, name: []const u8) ?GenericTypeTemplate {
+        for (self.generic_types.items) |template| {
             if (std.mem.eql(u8, template.decl.name, name)) return template;
         }
         return null;
@@ -212,12 +212,12 @@ pub const SemaResult = struct {
         return null;
     }
 
-    pub fn lookup_struct_instantiation_index(
+    pub fn lookup_type_instantiation_index(
         self: SemaResult,
         template_name: []const u8,
         type_arg_ids: []const TypeId,
     ) ?usize {
-        for (self.struct_instantiations.items, 0..) |instantiation, index| {
+        for (self.type_instantiations.items, 0..) |instantiation, index| {
             if (std.mem.eql(u8, instantiation.template_name, template_name) and
                 std.mem.eql(TypeId, instantiation.type_arg_ids, type_arg_ids))
             {
@@ -227,8 +227,8 @@ pub const SemaResult = struct {
         return null;
     }
 
-    pub fn lookup_struct_instantiation_by_type_id(self: SemaResult, type_id: TypeId) ?StructInstantiation {
-        for (self.struct_instantiations.items) |instantiation| {
+    pub fn lookup_type_instantiation_by_type_id(self: SemaResult, type_id: TypeId) ?TypeInstantiation {
+        for (self.type_instantiations.items) |instantiation| {
             if (instantiation.type_id == type_id) return instantiation;
         }
         return null;
@@ -356,11 +356,11 @@ pub const SemaResult = struct {
                 for (generic_type.type_args.items, 0..) |type_arg, index| {
                     arg_ids_buffer[index] = self.resolve_type_expr(type_arg) orelse return null;
                 }
-                const instantiation_index = self.lookup_struct_instantiation_index(
+                const instantiation_index = self.lookup_type_instantiation_index(
                     generic_type.name,
                     arg_ids_buffer[0..generic_type.type_args.items.len],
                 ) orelse return null;
-                return self.struct_instantiations.items[instantiation_index].type_id;
+                return self.type_instantiations.items[instantiation_index].type_id;
             },
         };
     }
@@ -373,15 +373,15 @@ pub const SemaResult = struct {
         self: *SemaResult,
         alloc: Allocator,
         type_expr: TypeExpr,
-        resolve_struct_bodies: bool,
+        resolve_type_bodies: bool,
     ) SemaErr!TypeId {
         switch (type_expr.kind) {
             .named => |name| {
                 if (self.lookup_type_by_name(name)) |existing_id| {
                     return existing_id;
                 }
-                if (self.lookup_generic_struct(name) != null) {
-                    print_error_line("generic struct '{s}' requires type arguments", .{name}, type_expr.location);
+                if (self.lookup_generic_type(name) != null) {
+                    print_error_line("generic type '{s}' requires type arguments", .{name}, type_expr.location);
                     return SemaErr.TypeArgCountMismatch;
                 }
                 print_error_line("unknown type: {s}", .{name}, type_expr.location);
@@ -391,7 +391,7 @@ pub const SemaResult = struct {
                 const element_type_id = try self.resolve_or_create_type_inner(
                     alloc,
                     array_type.element_type.*,
-                    resolve_struct_bodies,
+                    resolve_type_bodies,
                 );
                 if (self.lookup_array_type(element_type_id, array_type.length)) |existing_id| {
                     return existing_id;
@@ -427,13 +427,13 @@ pub const SemaResult = struct {
                 return self.intern_pointer_type(alloc, pointee_type_id);
             },
             .generic_instance => |generic_type| {
-                return instantiate_generic_struct(
+                return instantiate_generic_type(
                     alloc,
                     self,
                     generic_type.name,
                     generic_type.type_args.items,
                     type_expr.location,
-                    resolve_struct_bodies,
+                    resolve_type_bodies,
                 );
             },
         }
@@ -486,14 +486,14 @@ pub fn sema(
             .import_decl => {},
             .struct_decl => |struct_decl| {
                 if (result.lookup_type_by_name(struct_decl.name) != null or
-                    result.lookup_generic_struct(struct_decl.name) != null)
+                    result.lookup_generic_type(struct_decl.name) != null)
                 {
                     print_error_line("duplicate type declaration: {s}", .{struct_decl.name}, decl.location);
                     return SemaErr.DuplicateType;
                 }
                 if (struct_decl.type_params.items.len > 0) {
                     try validate_unique_type_params(struct_decl.type_params.items, decl.location);
-                    try result.generic_structs.append(alloc, .{
+                    try result.generic_types.append(alloc, .{
                         .decl = struct_decl,
                         .location = decl.location,
                     });
@@ -547,7 +547,7 @@ pub fn sema(
     for (0..pending_structs.items.len) |i| {
         try resolve_struct(alloc, i, pending_structs.items, states, &result);
     }
-    try finish_all_struct_instantiations(alloc, &result);
+    try finish_all_type_instantiations(alloc, &result);
 
     // Pass 3: validate non-generic function signatures and bodies (monomorphizing generics on demand)
     for (ast.decls.items) |*decl| {
@@ -561,7 +561,7 @@ pub fn sema(
         }
     }
 
-    try finish_all_struct_instantiations(alloc, &result);
+    try finish_all_type_instantiations(alloc, &result);
 
     return result;
 }
@@ -901,7 +901,7 @@ fn clone_fn_decl(
     };
 }
 
-fn instantiate_generic_struct(
+fn instantiate_generic_type(
     alloc: Allocator,
     result: *SemaResult,
     name: []const u8,
@@ -909,18 +909,18 @@ fn instantiate_generic_struct(
     location: SourceLocation,
     resolve_body: bool,
 ) SemaErr!TypeId {
-    const template = result.lookup_generic_struct(name) orelse {
+    const template = result.lookup_generic_type(name) orelse {
         if (result.lookup_type_by_name(name) != null) {
             print_error_line("type '{s}' is not generic", .{name}, location);
             return SemaErr.TypeArgCountMismatch;
         }
-        print_error_line("unknown generic struct: {s}", .{name}, location);
+        print_error_line("unknown generic type: {s}", .{name}, location);
         return SemaErr.UnknownType;
     };
 
     if (type_args.len != template.decl.type_params.items.len) {
         print_error_line(
-            "generic struct '{s}' expects {} type arguments, found {}",
+            "generic type '{s}' expects {} type arguments, found {}",
             .{ name, template.decl.type_params.items.len, type_args.len },
             location,
         );
@@ -932,10 +932,10 @@ fn instantiate_generic_struct(
         arg_type_ids[index] = try result.resolve_or_create_type_inner(alloc, type_arg, resolve_body);
     }
 
-    if (result.lookup_struct_instantiation_index(name, arg_type_ids)) |existing_index| {
-        const existing = result.struct_instantiations.items[existing_index];
+    if (result.lookup_type_instantiation_index(name, arg_type_ids)) |existing_index| {
+        const existing = result.type_instantiations.items[existing_index];
         if (resolve_body) {
-            try finish_struct_instantiation(alloc, result, existing_index);
+            try finish_type_instantiation(alloc, result, existing_index);
         }
         return existing.type_id;
     }
@@ -952,8 +952,8 @@ fn instantiate_generic_struct(
         } },
     });
 
-    const instantiation_index = result.struct_instantiations.items.len;
-    try result.struct_instantiations.append(alloc, .{
+    const instantiation_index = result.type_instantiations.items.len;
+    try result.type_instantiations.append(alloc, .{
         .template_name = name,
         .type_arg_ids = arg_type_ids,
         .type_id = type_id,
@@ -961,31 +961,31 @@ fn instantiate_generic_struct(
     });
 
     if (resolve_body) {
-        try finish_struct_instantiation(alloc, result, instantiation_index);
+        try finish_type_instantiation(alloc, result, instantiation_index);
     }
 
     return type_id;
 }
 
-fn finish_struct_instantiation(
+fn finish_type_instantiation(
     alloc: Allocator,
     result: *SemaResult,
     instantiation_index: usize,
 ) SemaErr!void {
-    const entry = result.struct_instantiations.items[instantiation_index];
+    const entry = result.type_instantiations.items[instantiation_index];
     switch (entry.state) {
         .resolved => return,
         .visiting => {
-            const template = result.lookup_generic_struct(entry.template_name).?;
+            const template = result.lookup_generic_type(entry.template_name).?;
             print_error_line("recursive struct type: {s}", .{result.get_type(entry.type_id).name}, template.location);
             return SemaErr.RecursiveStruct;
         },
         .unvisited => {},
     }
 
-    result.struct_instantiations.items[instantiation_index].state = .visiting;
+    result.type_instantiations.items[instantiation_index].state = .visiting;
 
-    const template = result.lookup_generic_struct(entry.template_name).?;
+    const template = result.lookup_generic_type(entry.template_name).?;
     const substitutions = try alloc.alloc(TypeSubstitution, template.decl.type_params.items.len);
     for (template.decl.type_params.items, entry.type_arg_ids, 0..) |param_name, arg_type_id, index| {
         substitutions[index] = .{
@@ -1037,14 +1037,14 @@ fn finish_struct_instantiation(
         } },
     };
 
-    result.struct_instantiations.items[instantiation_index].state = .resolved;
+    result.type_instantiations.items[instantiation_index].state = .resolved;
 }
 
-fn finish_all_struct_instantiations(alloc: Allocator, result: *SemaResult) SemaErr!void {
+fn finish_all_type_instantiations(alloc: Allocator, result: *SemaResult) SemaErr!void {
     var index: usize = 0;
-    while (index < result.struct_instantiations.items.len) : (index += 1) {
-        if (result.struct_instantiations.items[index].state == .unvisited) {
-            try finish_struct_instantiation(alloc, result, index);
+    while (index < result.type_instantiations.items.len) : (index += 1) {
+        if (result.type_instantiations.items[index].state == .unvisited) {
+            try finish_type_instantiation(alloc, result, index);
         }
     }
 }
@@ -1165,7 +1165,7 @@ fn match_type_expr_for_inference(
             }
         },
         .generic_instance => |generic_type| {
-            if (result.lookup_struct_instantiation_by_type_id(arg_type_id)) |instantiation| {
+            if (result.lookup_type_instantiation_by_type_id(arg_type_id)) |instantiation| {
                 if (std.mem.eql(u8, instantiation.template_name, generic_type.name) and
                     instantiation.type_arg_ids.len == generic_type.type_args.items.len)
                 {
@@ -2205,7 +2205,7 @@ fn sema_expr(
         },
         .struct_init => |*struct_init| {
             if (struct_init.type_args.items.len > 0) {
-                const instantiated_type_id = try instantiate_generic_struct(
+                const instantiated_type_id = try instantiate_generic_type(
                     alloc,
                     result,
                     struct_init.type_name,
@@ -2215,8 +2215,8 @@ fn sema_expr(
                 );
                 struct_init.type_name = result.get_type(instantiated_type_id).name;
                 struct_init.type_args = .empty;
-            } else if (result.lookup_generic_struct(struct_init.type_name) != null) {
-                print_error_line("generic struct '{s}' requires type arguments", .{struct_init.type_name}, expr.location);
+            } else if (result.lookup_generic_type(struct_init.type_name) != null) {
+                print_error_line("generic type '{s}' requires type arguments", .{struct_init.type_name}, expr.location);
                 return SemaErr.TypeArgCountMismatch;
             }
 

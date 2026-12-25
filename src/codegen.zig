@@ -89,7 +89,7 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !voi
 
     for (ast.decls.items) |decl| {
         switch (decl) {
-            .struct_decl => {},
+            .import_decl, .struct_decl => {},
             .fn_decl => |fn_decl| try gen_fn(alloc, w, fn_decl, sema_result, &label_counter),
         }
     }

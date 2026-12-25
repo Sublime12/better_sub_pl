@@ -152,6 +152,7 @@ pub const Ast = struct {
 };
 
 const ProgramDeclTag = enum {
+    import_decl,
     struct_decl,
     fn_decl,
 };
@@ -159,8 +160,23 @@ const ProgramDeclTag = enum {
 pub const ProgramDecl = union(ProgramDeclTag) {
     const Self = @This();
 
+    import_decl: ImportDecl,
     struct_decl: StructDecl,
     fn_decl: FnDecl,
+
+    pub fn create_import(
+        path: []const u8,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) ProgramDecl {
+        return .{ .import_decl = .{
+            .path = path,
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        } };
+    }
 
     pub fn create_struct(
         name: []const u8,
@@ -202,9 +218,24 @@ pub const ProgramDecl = union(ProgramDeclTag) {
 
     pub fn print(self: Self, w: *Writer, nindent: usize) void {
         switch (self) {
+            .import_decl => |import_decl| import_decl.print(w, nindent),
             .struct_decl => |struct_decl| struct_decl.print(w, nindent),
             .fn_decl => |fn_decl| fn_decl.print(w, nindent),
         }
+    }
+};
+
+pub const ImportDecl = struct {
+    const Self = @This();
+
+    path: []const u8,
+    cursor: Cursor,
+    file_path: []const u8,
+    file_content: []const u8,
+
+    pub fn print(self: Self, w: *Writer, indent: usize) void {
+        print_nindent(w, indent);
+        w.print("import \"{s}\";", .{self.path}) catch unreachable;
     }
 };
 

@@ -1,0 +1,26 @@
+import "../shared/types.sub";
+
+fn write_u64(value: u64) {
+    if value == 0 {
+        #write(1, c"0", 1);
+        return;
+    }
+    var digits: [32]u8;
+    var pos: u64 = 32;
+    var remaining: u64 = value;
+    while remaining > 0 {
+        pos = pos - 1;
+        var digit: u8 = @cast(u8, remaining % 10);
+        digits[pos] = digit + 48;
+        remaining = remaining / 10;
+    }
+    var rendered: []u8 = @slice(digits, pos, 32);
+    #write(1, rendered.ptr, rendered.len);
+}
+
+fn write_fib_pair(pair: FibPair) {
+    #write(1, c"fib(", 4);
+    write_u64(pair.index);
+    #write(1, c")=", 2);
+    write_u64(pair.value);
+}

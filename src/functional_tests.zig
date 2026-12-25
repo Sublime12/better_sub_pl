@@ -144,6 +144,11 @@ const test_cases = [_]TestCase{
         .expected_stdout = "",
         .expected_exit_code = 42,
     },
+    .{
+        .name = "multi-file imports with relative, diamond, circular deduplication and fibonacci",
+        .file_path = "examples/imports/main.sub",
+        .expected_stdout = "fib(10)=55 fib(20)=6765",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

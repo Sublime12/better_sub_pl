@@ -2,6 +2,7 @@ const std = @import("std");
 
 const lexer_pkg = @import("lexer.zig");
 const parser_pkg = @import("parser.zig");
+const loader_pkg = @import("loader.zig");
 const sema_pkg = @import("sema.zig");
 const codegen_pkg = @import("codegen.zig");
 const types_pkg = @import("type.zig");
@@ -10,15 +11,14 @@ const ast_pkg = @import("ast.zig");
 const Lexer = lexer_pkg.Lexer;
 const Type = types_pkg.Type;
 const FnInfo = types_pkg.FnInfo;
+const LoaderErr = loader_pkg.LoaderErr;
 const SemaErr = sema_pkg.SemaErr;
 const SemaResult = sema_pkg.SemaResult;
 const FnInfoDecl = ast_pkg.FnSignDecl;
 
-const parse = parser_pkg.parse;
+const load_program = loader_pkg.load_program;
 const sema = sema_pkg.sema;
 const gen = codegen_pkg.gen;
-
-const LIMIT = 1024 * 10;
 
 const assert = std.debug.assert;
 
@@ -46,19 +46,14 @@ pub fn main(init: std.process.Init) !void {
     parse_args(args, &options);
     const file_path = options.file_path.?;
 
-    const content: []const u8 = try current_dir.readFileAlloc(
-        io,
-        file_path,
-        alloc,
-        .limited(LIMIT),
-    );
-
-    var l = Lexer.init(
-        content,
-        file_path,
-    );
-
-    const ast = try parse(&l, alloc);
+    const ast = load_program(alloc, io, file_path) catch |err| {
+        switch (err) {
+            LoaderErr.ImportFileNotFound => std.debug.print("import file not found\n", .{}),
+            LoaderErr.ImportReadFailed => std.debug.print("failed to read imported file\n", .{}),
+            LoaderErr.OutOfMemory => return LoaderErr.OutOfMemory,
+        }
+        std.process.exit(1);
+    };
 
     if (options.ast) {
         var ast_writer: std.Io.Writer.Allocating = .init(alloc);
@@ -153,7 +148,7 @@ fn parse_args(args: []const []const u8, options: *Options) void {
         } else if (std.mem.startsWith(u8, arg, "--")) {
             std.debug.print("unknowns arg: {s}\n", .{arg});
             std.process.exit(1);
-        } else if (std.ascii.isAlphabetic(arg[0])) {
+        } else {
             if (has_file_path) {
                 std.debug.print("provided file_path 2 times\n", .{});
                 std.process.exit(1);
@@ -172,6 +167,7 @@ fn parse_args(args: []const []const u8, options: *Options) void {
 test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(lexer_pkg);
+    std.testing.refAllDecls(loader_pkg);
     std.testing.refAllDecls(sema_pkg);
     std.testing.refAllDecls(codegen_pkg);
 }

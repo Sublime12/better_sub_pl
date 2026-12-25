@@ -120,11 +120,11 @@ pub const Lexer = struct {
 
     fn set_token(l: *Lexer, token: TokenKind) void {
         switch (token) {
-            .minus, .prod, .div, .plus => |t| {
+            .minus, .prod, .div, .plus, .modulo => |t| {
                 l.token = t;
                 l.tokenType = .arith_op;
             },
-            .eql, .ge, .gt, .le, .lt, .and_, .or_ => |t| {
+            .eql, .neq, .ge, .gt, .le, .lt, .and_, .or_, .not_ => |t| {
                 l.token = t;
                 l.tokenType = .bool_op;
             },
@@ -190,6 +190,18 @@ pub const Lexer = struct {
                     return true;
                 }
                 l.set_token(.assign);
+                return true;
+            },
+            '!' => {
+                l.clear_append_symbol(x);
+                const n_char = l.current_char();
+                if (n_char == '=') {
+                    _ = l.next_char();
+                    l.name.extend();
+                    l.set_token(.neq);
+                    return true;
+                }
+                l.set_token(.not_);
                 return true;
             },
             '>' => {
@@ -261,6 +273,11 @@ pub const Lexer = struct {
                 l.set_token(.div);
                 return true;
             },
+            '%' => {
+                l.clear_append_symbol(x);
+                l.set_token(.modulo);
+                return true;
+            },
             '+' => {
                 l.clear_append_symbol(x);
                 l.set_token(.plus);
@@ -321,6 +338,9 @@ pub const Lexer = struct {
                 return true;
             } else if (eql("or", l.name.as_str(l.content))) {
                 l.set_token(.or_);
+                return true;
+            } else if (eql("not", l.name.as_str(l.content))) {
+                l.set_token(.not_);
                 return true;
             } else if (eql("fn", l.name.as_str(l.content))) {
                 l.set_token(.fn_);
@@ -475,6 +495,7 @@ const TokenKind = enum {
 
     // Cmp ops
     eql,
+    neq,
     assign,
     gt,
     ge,
@@ -482,12 +503,14 @@ const TokenKind = enum {
     le,
     and_,
     or_,
+    not_,
 
     // Arith ops
     minus,
     plus,
     prod,
     div,
+    modulo,
 
     // parentheses
     oparen,
@@ -527,17 +550,20 @@ const TokenKind = enum {
     pub fn get_str(token: Self) []const u8 {
         return switch (token) {
             .eql => "==",
+            .neq => "!=",
             .gt => ">",
             .ge => ">=",
             .lt => "<",
             .le => "<=",
             .and_ => "and",
             .or_ => "or",
+            .not_ => "!",
             .assign => "=",
             .minus => "-",
             .plus => "+",
             .prod => "*",
             .div => "/",
+            .modulo => "%",
             .oparen => "(",
             .cparen => ")",
             .obrace => "{",
@@ -1046,6 +1072,50 @@ test "lex while break continue" {
     l.nexti();
     try expectStrings("continued", l.name.as_str(l.content));
     try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex modulo, not equal, and logical not operators" {
+    const source_code = "10 % 3 != !true and not false";
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectEqual(10, l.integer_value);
+    try expectEqual(.int, l.token);
+
+    l.nexti();
+    try expectStrings("%", l.name.as_str(l.content));
+    try expectEqual(.modulo, l.token);
+
+    l.nexti();
+    try expectEqual(3, l.integer_value);
+    try expectEqual(.int, l.token);
+
+    l.nexti();
+    try expectStrings("!=", l.name.as_str(l.content));
+    try expectEqual(.neq, l.token);
+
+    l.nexti();
+    try expectStrings("!", l.name.as_str(l.content));
+    try expectEqual(.not_, l.token);
+
+    l.nexti();
+    try expectEqual(true, l.bool_value);
+    try expectEqual(.bool_, l.token);
+
+    l.nexti();
+    try expectStrings("and", l.name.as_str(l.content));
+    try expectEqual(.and_, l.token);
+
+    l.nexti();
+    try expectStrings("not", l.name.as_str(l.content));
+    try expectEqual(.not_, l.token);
+
+    l.nexti();
+    try expectEqual(false, l.bool_value);
+    try expectEqual(.bool_, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

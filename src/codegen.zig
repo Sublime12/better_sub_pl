@@ -15,6 +15,8 @@ const TypeId = types_pkg.TypeId;
 const Ast = ast_pkg.Ast;
 const BlockStmt = ast_pkg.BlockStmt;
 const Expr = ast_pkg.Expr;
+const UnaryExpr = ast_pkg.UnaryExpr;
+const BinaryExpr = ast_pkg.BinaryExpr;
 const FnDecl = ast_pkg.FnDecl;
 const FnCallExpr = ast_pkg.FnCallExpr;
 const IfStmt = ast_pkg.IfStmt;
@@ -193,6 +195,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
             .no_assign => |no_assign| {
                 switch (no_assign.rvalue.as) {
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call),
+                    .unary, .binary => try gen_expr_to_eax(context, w, no_assign.rvalue),
                     .arith, .bool_, .str, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(no_assign.rvalue.as)},
@@ -306,7 +309,7 @@ fn gen_store_expr_at(
                 },
             }
         },
-        .fn_call => {
+        .fn_call, .unary, .binary => {
             try gen_expr_to_eax(context, w, expr);
             print(w, "  mov {s} ptr [rbp - {}], {s}\n", .{
                 size_mov(destination_type.size),
@@ -416,7 +419,7 @@ fn gen_store_expr_to_saved_address(
                 },
             }
         },
-        .fn_call => {
+        .fn_call, .unary, .binary => {
             try gen_expr_to_eax(context, w, expr);
             print(w, "  mov rcx, qword ptr [rsp]\n", .{});
             print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
@@ -657,7 +660,111 @@ fn gen_expr_to_eax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         .fn_call => |fn_call| {
             try gen_fn_call_expr(context, w, fn_call);
         },
+        .unary => |unary| {
+            try gen_unary_expr_to_eax(context, w, unary);
+        },
+        .binary => |binary| {
+            try gen_binary_expr_to_eax(context, w, binary);
+        },
         .str, .struct_init, .array_init => panic("gen_expr_to_eax not implemented for {}", .{std.meta.activeTag(expr.as)}),
+    }
+}
+
+fn gen_unary_expr_to_eax(context: *CodegenContext, w: *Writer, unary: UnaryExpr) error{OutOfMemory}!void {
+    try gen_expr_to_eax(context, w, unary.operand.*);
+    switch (unary.operator) {
+        .negate => print(w, "  neg eax\n", .{}),
+        .not_ => print(w, "  xor eax, 1\n", .{}),
+    }
+}
+
+fn gen_binary_expr_to_eax(context: *CodegenContext, w: *Writer, binary: BinaryExpr) error{OutOfMemory}!void {
+    switch (binary.operator) {
+        .and_ => {
+            const label_id = context.next_label_id();
+            try gen_expr_to_eax(context, w, binary.left.*);
+            print(w, "  cmp eax, 0\n", .{});
+            print(w, "  je .L_and_false_{}\n", .{label_id});
+            try gen_expr_to_eax(context, w, binary.right.*);
+            print(w, "  cmp eax, 0\n", .{});
+            print(w, "  setne al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+            print(w, "  jmp .L_and_end_{}\n", .{label_id});
+            print(w, ".L_and_false_{}:\n", .{label_id});
+            print(w, "  mov eax, 0\n", .{});
+            print(w, ".L_and_end_{}:\n", .{label_id});
+            return;
+        },
+        .or_ => {
+            const label_id = context.next_label_id();
+            try gen_expr_to_eax(context, w, binary.left.*);
+            print(w, "  cmp eax, 0\n", .{});
+            print(w, "  jne .L_or_true_{}\n", .{label_id});
+            try gen_expr_to_eax(context, w, binary.right.*);
+            print(w, "  cmp eax, 0\n", .{});
+            print(w, "  setne al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+            print(w, "  jmp .L_or_end_{}\n", .{label_id});
+            print(w, ".L_or_true_{}:\n", .{label_id});
+            print(w, "  mov eax, 1\n", .{});
+            print(w, ".L_or_end_{}:\n", .{label_id});
+            return;
+        },
+        else => {},
+    }
+
+    try gen_expr_to_eax(context, w, binary.left.*);
+    print(w, "  sub rsp, 16\n", .{});
+    print(w, "  mov dword ptr [rsp], eax\n", .{});
+    try gen_expr_to_eax(context, w, binary.right.*);
+    print(w, "  mov ecx, eax\n", .{});
+    print(w, "  mov eax, dword ptr [rsp]\n", .{});
+    print(w, "  add rsp, 16\n", .{});
+
+    switch (binary.operator) {
+        .add => print(w, "  add eax, ecx\n", .{}),
+        .subtract => print(w, "  sub eax, ecx\n", .{}),
+        .multiply => print(w, "  imul eax, ecx\n", .{}),
+        .divide => {
+            print(w, "  cdq\n", .{});
+            print(w, "  idiv ecx\n", .{});
+        },
+        .modulo => {
+            print(w, "  cdq\n", .{});
+            print(w, "  idiv ecx\n", .{});
+            print(w, "  mov eax, edx\n", .{});
+        },
+        .equal => {
+            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  sete al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+        },
+        .not_equal => {
+            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  setne al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+        },
+        .less => {
+            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  setl al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+        },
+        .less_equal => {
+            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  setle al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+        },
+        .greater => {
+            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  setg al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+        },
+        .greater_equal => {
+            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  setge al\n", .{});
+            print(w, "  movzx eax, al\n", .{});
+        },
+        .and_, .or_ => unreachable,
     }
 }
 
@@ -674,7 +781,7 @@ fn gen_fn_call_expr(context: *CodegenContext, w: *Writer, fn_call: FnCallExpr) e
                 const value: u8 = if (bool_expr.value) 1 else 0;
                 print(w, "  mov byte ptr [rsp + {}], {}\n", .{ offset, value });
             },
-            .var_, .field_access, .index_access, .fn_call => {
+            .var_, .field_access, .index_access, .fn_call, .unary, .binary => {
                 try gen_expr_to_eax(context, w, arg);
                 print(w, "  mov byte ptr [rsp + {}], al\n", .{offset});
             },
@@ -982,4 +1089,37 @@ test "codegen dynamic array reassignment preserves destination address" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rdx, qword ptr [rsp]\n  movzx eax, byte ptr [rcx + 0]\n  mov byte ptr [rdx + 0], al\n") != null);
     // 5-byte dynamic copy uses both dword and trailing byte transfers
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rcx + 0]\n  mov dword ptr [rdx + 0], eax\n  movzx eax, byte ptr [rcx + 4]\n  mov byte ptr [rdx + 4], al\n") != null);
+}
+
+test "codegen arithmetic, unary, comparison, and short-circuit operators" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var a: i32 = (10 + 5) * 2 - 6 / 3 + 7 % 4;
+        \\    var b: i32 = -a;
+        \\    var letters: [3]u8 = "ABC";
+        \\    var index: i32 = 1;
+        \\    a = a + 1;
+        \\    letters[index] = letters[index] + 1;
+        \\    if b < a and !false or (a != 0) {
+        \\        put_char(60 + 5);
+        \\        put_char(letters[index + 1]);
+        \\    }
+        \\}
+    );
+
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  add eax, ecx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  sub eax, ecx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  imul eax, ecx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cdq\n  idiv ecx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, edx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  neg eax\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  xor eax, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp eax, ecx\n  setl al\n  movzx eax, al\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp eax, ecx\n  setne al\n  movzx eax, al\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_and_false_") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_or_true_") != null);
 }

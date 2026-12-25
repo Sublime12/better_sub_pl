@@ -233,6 +233,8 @@ pub const BlockStmt = struct {
 const ExprTag = enum {
     arith,
     bool_,
+    unary,
+    binary,
     fn_call,
     str,
     var_,
@@ -324,6 +326,44 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_unary(
+        operator: UnaryOp,
+        operand: *Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .unary = .{
+                .operator = operator,
+                .operand = operand,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
+    pub fn create_binary(
+        operator: BinaryOp,
+        left: *Expr,
+        right: *Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .binary = .{
+                .operator = operator,
+                .left = left,
+                .right = right,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn create_struct_init(
         type_name: []const u8,
         fields: std.ArrayList(StructFieldInit),
@@ -403,6 +443,8 @@ pub const Expr = struct {
                 w.print("{}", .{arith.i32_value}) catch unreachable;
             },
             .bool_ => |bool_expr| w.print("{}", .{bool_expr.value}) catch unreachable,
+            .unary => |unary| unary.print(w),
+            .binary => |binary| binary.print(w),
             .struct_init => |struct_init| struct_init.print(w),
             .field_access => |field_access| field_access.print(w),
             .array_init => |array_init| array_init.print(w),
@@ -416,6 +458,8 @@ pub const ExprAs = union(ExprTag) {
 
     arith: ArithExpr,
     bool_: BoolExpr,
+    unary: UnaryExpr,
+    binary: BinaryExpr,
     fn_call: FnCallExpr,
     str: []const u8,
     var_: []const u8,
@@ -423,6 +467,75 @@ pub const ExprAs = union(ExprTag) {
     field_access: FieldAccessExpr,
     array_init: ArrayInitExpr,
     index_access: IndexAccessExpr,
+};
+
+pub const UnaryOp = enum {
+    negate,
+    not_,
+};
+
+pub const UnaryExpr = struct {
+    const Self = @This();
+
+    operator: UnaryOp,
+    operand: *Expr,
+
+    pub fn print(self: Self, w: *Writer) void {
+        const operator_symbol = switch (self.operator) {
+            .negate => "-",
+            .not_ => "!",
+        };
+        w.print("({s}", .{operator_symbol}) catch unreachable;
+        self.operand.print(w);
+        w.print(")", .{}) catch unreachable;
+    }
+};
+
+pub const BinaryOp = enum {
+    add,
+    subtract,
+    multiply,
+    divide,
+    modulo,
+    equal,
+    not_equal,
+    less,
+    less_equal,
+    greater,
+    greater_equal,
+    and_,
+    or_,
+};
+
+pub const BinaryExpr = struct {
+    const Self = @This();
+
+    operator: BinaryOp,
+    left: *Expr,
+    right: *Expr,
+
+    pub fn print(self: Self, w: *Writer) void {
+        const operator_symbol = switch (self.operator) {
+            .add => "+",
+            .subtract => "-",
+            .multiply => "*",
+            .divide => "/",
+            .modulo => "%",
+            .equal => "==",
+            .not_equal => "!=",
+            .less => "<",
+            .less_equal => "<=",
+            .greater => ">",
+            .greater_equal => ">=",
+            .and_ => "and",
+            .or_ => "or",
+        };
+        w.print("(", .{}) catch unreachable;
+        self.left.print(w);
+        w.print(" {s} ", .{operator_symbol}) catch unreachable;
+        self.right.print(w);
+        w.print(")", .{}) catch unreachable;
+    }
 };
 
 const ArithTag = enum {

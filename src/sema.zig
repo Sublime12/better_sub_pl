@@ -513,7 +513,7 @@ fn validate_value_for_type(
     }
 
     const value_type_id = try sema_expr(alloc, value_expr, decl_vars, result);
-    if (!is_assignable(target_type_id, value_type_id, value_expr, result)) {
+    if (!is_assignable(target_type_id, value_type_id)) {
         print_error_line(
             "type mismatch (expected {s})",
             .{target_type.name},
@@ -523,6 +523,11 @@ fn validate_value_for_type(
         );
         return SemaErr.TypeMismatch;
     }
+}
+
+fn is_integer_type(type_id: ?TypeId) bool {
+    const resolved_type_id = type_id orelse return false;
+    return resolved_type_id == I32_TYPE_ID or resolved_type_id == U8_TYPE_ID;
 }
 
 fn check_condition_expr(
@@ -555,24 +560,18 @@ fn is_valid_lvalue(expr: Expr) bool {
         .var_ => true,
         .field_access => |field_access| is_valid_lvalue(field_access.object.*),
         .index_access => |index_access| is_valid_lvalue(index_access.object.*),
-        .arith, .bool_, .str, .fn_call, .struct_init, .array_init => false,
+        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init => false,
     };
 }
 
 fn is_assignable(
     target_type_id: TypeId,
     value_type_id: ?TypeId,
-    value_expr: Expr,
-    result: *const SemaResult,
 ) bool {
-    const target_type = result.get_type(target_type_id);
-    if (value_expr.as == .arith) {
-        return switch (target_type.kind) {
-            .primitive => |primitive| primitive == .i32 or primitive == .u8,
-            .struct_, .array => false,
-        };
-    }
     if (value_type_id) |resolved_value_type_id| {
+        if (is_integer_type(target_type_id) and is_integer_type(resolved_value_type_id)) {
+            return true;
+        }
         return resolved_value_type_id == target_type_id;
     }
     return true;
@@ -619,6 +618,97 @@ fn sema_expr(
         },
         .arith => return I32_TYPE_ID,
         .bool_ => return BOOL_TYPE_ID,
+        .unary => |unary| {
+            const operand_type_id = try sema_expr(alloc, unary.operand.*, decl_vars, result);
+            switch (unary.operator) {
+                .negate => {
+                    if (!is_integer_type(operand_type_id)) {
+                        print_error_line(
+                            "unary '-' requires an integer operand",
+                            .{},
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                    return I32_TYPE_ID;
+                },
+                .not_ => {
+                    if (operand_type_id != BOOL_TYPE_ID) {
+                        print_error_line(
+                            "unary '!' requires a bool operand",
+                            .{},
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                    return BOOL_TYPE_ID;
+                },
+            }
+        },
+        .binary => |binary| {
+            const left_type_id = try sema_expr(alloc, binary.left.*, decl_vars, result);
+            const right_type_id = try sema_expr(alloc, binary.right.*, decl_vars, result);
+            switch (binary.operator) {
+                .add, .subtract, .multiply, .divide, .modulo => {
+                    if (!is_integer_type(left_type_id) or !is_integer_type(right_type_id)) {
+                        print_error_line(
+                            "arithmetic operator requires integer operands",
+                            .{},
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                    return I32_TYPE_ID;
+                },
+                .less, .less_equal, .greater, .greater_equal => {
+                    if (!is_integer_type(left_type_id) or !is_integer_type(right_type_id)) {
+                        print_error_line(
+                            "ordering comparison requires integer operands",
+                            .{},
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                    return BOOL_TYPE_ID;
+                },
+                .equal, .not_equal => {
+                    const both_integers = is_integer_type(left_type_id) and is_integer_type(right_type_id);
+                    const both_booleans = left_type_id == BOOL_TYPE_ID and right_type_id == BOOL_TYPE_ID;
+                    if (!both_integers and !both_booleans) {
+                        print_error_line(
+                            "equality comparison requires compatible primitive operands",
+                            .{},
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                    return BOOL_TYPE_ID;
+                },
+                .and_, .or_ => {
+                    if (left_type_id != BOOL_TYPE_ID or right_type_id != BOOL_TYPE_ID) {
+                        print_error_line(
+                            "logical operator requires bool operands",
+                            .{},
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                    return BOOL_TYPE_ID;
+                },
+            }
+        },
         .str => return null,
         .array_init => |array_init| {
             for (array_init.elements.items) |element| {
@@ -769,11 +859,7 @@ fn sema_expr(
             };
 
             const index_type_id = try sema_expr(alloc, index_access.index.*, decl_vars, result);
-            const is_integer_index = if (index_type_id) |resolved_index_type_id|
-                resolved_index_type_id == I32_TYPE_ID or resolved_index_type_id == U8_TYPE_ID
-            else
-                false;
-            if (!is_integer_index) {
+            if (!is_integer_type(index_type_id)) {
                 print_error_line(
                     "array index must be an integer",
                     .{},
@@ -784,8 +870,15 @@ fn sema_expr(
                 return SemaErr.TypeMismatch;
             }
 
-            if (index_access.index.as == .arith) {
-                const constant_index = index_access.index.as.arith.i32_value;
+            const maybe_constant_index: ?i32 = switch (index_access.index.as) {
+                .arith => |arith| arith.i32_value,
+                .unary => |unary| if (unary.operator == .negate and unary.operand.as == .arith)
+                    -unary.operand.as.arith.i32_value
+                else
+                    null,
+                else => null,
+            };
+            if (maybe_constant_index) |constant_index| {
                 if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
                     print_error_line(
                         "array index {} out of bounds for length {}",
@@ -1262,6 +1355,120 @@ test "sema rejects invalid reassignments" {
         \\fn main() {
         \\    var p: Point = @Point{ .x = 1 };
         \\    p.y = 2;
+        \\}
+    ));
+}
+
+test "sema operators and expressions validation" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    _ = try test_run_sema(alloc,
+        \\fn main() {
+        \\    var ch: u8 = 60 + 5;
+        \\    var total: i32 = (ch + 10) * 2 - 4 / 2 + 7 % 3;
+        \\    var negated: i32 = -total;
+        \\    var check: bool = negated < total and ch == 65 and ch != 66 and !false and not (1 >= 2);
+        \\    var same_bool: bool = (check == true) or (check != false);
+        \\    var letters: [3]u8 = [65, 66, 67];
+        \\    var offset: i32 = 1;
+        \\    offset = offset + 1;
+        \\    letters[offset] = letters[offset] + 1;
+        \\    if same_bool {
+        \\        put_char(60 + 5);
+        \\        put_char(letters[offset - 1]);
+        \\    }
+        \\}
+    );
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    x + 1 = 2;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    -x = 2;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = -true;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: bool = !1;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: bool = not 1;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 1 + true;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: bool = true < false;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: bool = 1 == true;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\struct Pair { a: i32 }
+        \\fn main() {
+        \\    var p1: Pair = @Pair{ .a = 1 };
+        \\    var p2: Pair = @Pair{ .a = 1 };
+        \\    var eq: bool = p1 == p2;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: bool = 1 and true;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: bool = true or 0;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: bool = 1 + 2;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 1 < 2;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: [2]u8 = [65, 66];
+        \\    put_char(a[-1]);
         \\}
     ));
 }

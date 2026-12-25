@@ -57,6 +57,11 @@ const test_cases = [_]TestCase{
         .file_path = "examples/reassignment.sub",
         .expected_stdout = "BCEFGKLNPQVXWQYQZABHoHo",
     },
+    .{
+        .name = "operators arithmetic, precedence, comparisons, unary, and short-circuit",
+        .file_path = "examples/operators.sub",
+        .expected_stdout = "ABCDEFGHIJKLMNOP",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

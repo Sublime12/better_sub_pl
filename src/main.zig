@@ -50,6 +50,8 @@ pub fn main(init: std.process.Init) !void {
         switch (err) {
             LoaderErr.ImportFileNotFound => std.debug.print("import file not found\n", .{}),
             LoaderErr.ImportReadFailed => std.debug.print("failed to read imported file\n", .{}),
+            LoaderErr.AbsoluteImportNotAllowed => std.debug.print("absolute import paths are not allowed\n", .{}),
+            LoaderErr.InvalidStdImport => std.debug.print("invalid standard library import path\n", .{}),
             LoaderErr.OutOfMemory => return LoaderErr.OutOfMemory,
         }
         std.process.exit(1);

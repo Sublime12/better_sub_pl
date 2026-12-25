@@ -62,6 +62,11 @@ const test_cases = [_]TestCase{
         .file_path = "examples/operators.sub",
         .expected_stdout = "ABCDEFGHIJKLMNOP",
     },
+    .{
+        .name = "function parameters, return values, structs, arrays, and nested calls",
+        .file_path = "examples/functions.sub",
+        .expected_stdout = "ABCDEFGHIJKLMNOEPQRSTU",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

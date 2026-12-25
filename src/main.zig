@@ -89,6 +89,9 @@ pub fn main(init: std.process.Init) !void {
                 SemaErr.BreakOutsideLoop => std.debug.print("break outside loop\n", .{}),
                 SemaErr.ContinueOutsideLoop => std.debug.print("continue outside loop\n", .{}),
                 SemaErr.InvalidAssignmentTarget => std.debug.print("invalid assignment target\n", .{}),
+                SemaErr.AssignToImmutable => std.debug.print("cannot assign to immutable variable\n", .{}),
+                SemaErr.ArgumentCountMismatch => std.debug.print("argument count mismatch\n", .{}),
+                SemaErr.DuplicateFunction => std.debug.print("duplicate function\n", .{}),
                 SemaErr.OutOfMemory => return SemaErr.OutOfMemory,
             }
             return;

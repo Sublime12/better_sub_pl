@@ -131,12 +131,18 @@ pub const ProgramDecl = union(ProgramDeclTag) {
         args: std.ArrayList(Arg),
         body: BlockStmt,
         return_type: ?TypeExpr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
     ) ProgramDecl {
         return .{ .fn_decl = .{
             .fn_sign = .{
                 .name = name,
                 .args = args,
                 .return_type = return_type,
+                .file_path = file_path,
+                .cursor = cursor,
+                .file_content = file_content,
             },
             .body = body,
         } };
@@ -185,6 +191,9 @@ pub const FnSignDecl = struct {
     name: []const u8,
     args: std.ArrayList(Arg),
     return_type: ?TypeExpr,
+    cursor: Cursor = .empty,
+    file_path: []const u8 = "",
+    file_content: []const u8 = "",
 };
 
 pub const FnDecl = struct {
@@ -648,6 +657,7 @@ const StmtTag = enum {
     while_,
     break_,
     continue_,
+    return_,
 };
 
 //////////// Stmt structs
@@ -661,6 +671,7 @@ pub const Stmt = union(StmtTag) {
     while_: WhileStmt,
     break_: BreakStmt,
     continue_: ContinueStmt,
+    return_: ReturnStmt,
 
     pub fn create_declare_and_assign(
         var_: []const u8,
@@ -726,6 +737,20 @@ pub const Stmt = union(StmtTag) {
         } };
     }
 
+    pub fn create_return(
+        value: ?Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Stmt {
+        return .{ .return_ = .{
+            .value = value,
+            .cursor = cursor,
+            .file_path = file_path,
+            .file_content = file_content,
+        } };
+    }
+
     pub fn print(self: Self, w: *Writer, indent: usize) void {
         switch (self) {
             .declare_and_assign => |assign| assign.print(w, indent),
@@ -735,6 +760,7 @@ pub const Stmt = union(StmtTag) {
             .while_ => |while_stmt| while_stmt.print(w, indent),
             .break_ => |break_stmt| break_stmt.print(w, indent),
             .continue_ => |continue_stmt| continue_stmt.print(w, indent),
+            .return_ => |return_stmt| return_stmt.print(w, indent),
         }
         w.print("\n", .{}) catch unreachable;
     }
@@ -878,6 +904,26 @@ pub const ContinueStmt = struct {
         _ = self;
         print_nindent(w, indent);
         w.print("continue;", .{}) catch unreachable;
+    }
+};
+
+pub const ReturnStmt = struct {
+    const Self = @This();
+
+    value: ?Expr,
+    cursor: Cursor,
+    file_path: []const u8,
+    file_content: []const u8,
+
+    pub fn print(self: Self, w: *Writer, indent: usize) void {
+        print_nindent(w, indent);
+        if (self.value) |value| {
+            w.print("return ", .{}) catch unreachable;
+            value.print(w);
+            w.print(";", .{}) catch unreachable;
+        } else {
+            w.print("return;", .{}) catch unreachable;
+        }
     }
 };
 

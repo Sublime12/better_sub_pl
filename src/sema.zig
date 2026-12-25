@@ -46,6 +46,9 @@ pub const SemaErr = error{
     BreakOutsideLoop,
     ContinueOutsideLoop,
     InvalidAssignmentTarget,
+    AssignToImmutable,
+    ArgumentCountMismatch,
+    DuplicateFunction,
 };
 
 pub const SemaResult = struct {
@@ -129,11 +132,19 @@ pub const SemaResult = struct {
     pub fn get_type(self: SemaResult, id: TypeId) Type {
         return self.types.items[id];
     }
+
+    pub fn lookup_fn_by_name(self: SemaResult, name: []const u8) ?FnInfoDecl {
+        for (self.fn_names.items) |fn_sign| {
+            if (std.mem.eql(u8, fn_sign.name, name)) return fn_sign;
+        }
+        return null;
+    }
 };
 
 const VarInfo = struct {
     name: []const u8,
     type_id: TypeId,
+    is_mutable: bool,
 };
 
 const VisitState = enum {
@@ -189,6 +200,16 @@ pub fn sema(
                 });
             },
             .fn_decl => |fn_decl| {
+                if (result.lookup_fn_by_name(fn_decl.fn_sign.name) != null) {
+                    print_error_line(
+                        "duplicate function declaration: {s}",
+                        .{fn_decl.fn_sign.name},
+                        fn_decl.fn_sign.file_path,
+                        fn_decl.fn_sign.file_content,
+                        fn_decl.fn_sign.cursor,
+                    );
+                    return SemaErr.DuplicateFunction;
+                }
                 try result.fn_names.append(alloc, fn_decl.fn_sign);
             },
         }
@@ -328,20 +349,23 @@ fn sema_fn_decl(
         try decl_vars.append(alloc, .{
             .name = arg.name,
             .type_id = arg_type_id,
+            .is_mutable = false,
         });
     }
 
-    if (fn_decl.fn_sign.return_type) |return_type| {
-        _ = try result.resolve_or_create_type(alloc, return_type);
-    }
+    const expected_return_type_id: ?TypeId = if (fn_decl.fn_sign.return_type) |return_type|
+        try result.resolve_or_create_type(alloc, return_type)
+    else
+        null;
 
-    try sema_block(alloc, fn_decl.body, &decl_vars, result, 0);
+    try sema_block(alloc, fn_decl.body, &decl_vars, expected_return_type_id, result, 0);
 }
 
 fn sema_block(
     alloc: Allocator,
     block: BlockStmt,
     decl_vars: *std.ArrayList(VarInfo),
+    expected_return_type_id: ?TypeId,
     result: *SemaResult,
     loop_depth: usize,
 ) SemaErr!void {
@@ -357,6 +381,7 @@ fn sema_block(
                 try decl_vars.append(alloc, .{
                     .name = assign.var_,
                     .type_id = declared_type_id,
+                    .is_mutable = true,
                 });
             },
             .assign => |assign| {
@@ -380,6 +405,20 @@ fn sema_block(
                     );
                     return SemaErr.InvalidAssignmentTarget;
                 };
+                if (get_lvalue_root_var_name(assign.lvalue)) |root_name| {
+                    if (lookup_var(decl_vars.items, root_name)) |root_var| {
+                        if (!root_var.is_mutable) {
+                            print_error_line(
+                                "cannot assign to immutable parameter '{s}'",
+                                .{root_name},
+                                assign.lvalue.file_path,
+                                assign.lvalue.file_content,
+                                assign.lvalue.cursor,
+                            );
+                            return SemaErr.AssignToImmutable;
+                        }
+                    }
+                }
                 try validate_value_for_type(alloc, target_type_id, assign.rvalue, decl_vars, result);
             },
             .no_assign => |no_assign| {
@@ -387,20 +426,20 @@ fn sema_block(
             },
             .if_ => |if_| {
                 try check_condition_expr(alloc, if_.if_eval, decl_vars, result);
-                try sema_block(alloc, if_.if_body, decl_vars, result, loop_depth);
+                try sema_block(alloc, if_.if_body, decl_vars, expected_return_type_id, result, loop_depth);
 
                 for (if_.elseif_evals.items, if_.elseif_thens.items) |eval, then_block| {
                     try check_condition_expr(alloc, eval, decl_vars, result);
-                    try sema_block(alloc, then_block, decl_vars, result, loop_depth);
+                    try sema_block(alloc, then_block, decl_vars, expected_return_type_id, result, loop_depth);
                 }
 
                 if (if_.else_then) |else_block| {
-                    try sema_block(alloc, else_block, decl_vars, result, loop_depth);
+                    try sema_block(alloc, else_block, decl_vars, expected_return_type_id, result, loop_depth);
                 }
             },
             .while_ => |while_stmt| {
                 try check_condition_expr(alloc, while_stmt.condition, decl_vars, result);
-                try sema_block(alloc, while_stmt.body, decl_vars, result, loop_depth + 1);
+                try sema_block(alloc, while_stmt.body, decl_vars, expected_return_type_id, result, loop_depth + 1);
             },
             .break_ => |break_stmt| {
                 if (loop_depth == 0) {
@@ -424,6 +463,33 @@ fn sema_block(
                         continue_stmt.cursor,
                     );
                     return SemaErr.ContinueOutsideLoop;
+                }
+            },
+            .return_ => |return_stmt| {
+                if (expected_return_type_id) |expected_type_id| {
+                    const value = return_stmt.value orelse {
+                        const expected_type = result.get_type(expected_type_id);
+                        print_error_line(
+                            "missing return value (expected {s})",
+                            .{expected_type.name},
+                            return_stmt.file_path,
+                            return_stmt.file_content,
+                            return_stmt.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    };
+                    try validate_value_for_type(alloc, expected_type_id, value, decl_vars, result);
+                } else {
+                    if (return_stmt.value) |value| {
+                        print_error_line(
+                            "void function cannot return a value",
+                            .{},
+                            value.file_path,
+                            value.file_content,
+                            value.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
                 }
             },
         }
@@ -513,7 +579,7 @@ fn validate_value_for_type(
     }
 
     const value_type_id = try sema_expr(alloc, value_expr, decl_vars, result);
-    if (!is_assignable(target_type_id, value_type_id)) {
+    if (!is_assignable(target_type_id, value_type_id, value_expr)) {
         print_error_line(
             "type mismatch (expected {s})",
             .{target_type.name},
@@ -552,6 +618,15 @@ fn check_condition_expr(
             },
             .primitive => {},
         }
+    } else if (expr.as == .fn_call) {
+        print_error_line(
+            "cannot use void function call as condition",
+            .{},
+            expr.file_path,
+            expr.file_content,
+            expr.cursor,
+        );
+        return SemaErr.TypeMismatch;
     }
 }
 
@@ -567,12 +642,16 @@ fn is_valid_lvalue(expr: Expr) bool {
 fn is_assignable(
     target_type_id: TypeId,
     value_type_id: ?TypeId,
+    value_expr: Expr,
 ) bool {
     if (value_type_id) |resolved_value_type_id| {
         if (is_integer_type(target_type_id) and is_integer_type(resolved_value_type_id)) {
             return true;
         }
         return resolved_value_type_id == target_type_id;
+    }
+    if (value_expr.as == .fn_call) {
+        return false;
     }
     return true;
 }
@@ -585,7 +664,7 @@ fn sema_expr(
 ) SemaErr!?TypeId {
     switch (expr.as) {
         .fn_call => |fn_call| {
-            const fn_sign = find_fn(result.fn_names.items, fn_call.name) orelse {
+            const fn_sign = result.lookup_fn_by_name(fn_call.name) orelse {
                 print_error_line(
                     "call to undefined function: {s}",
                     .{fn_call.name},
@@ -595,8 +674,19 @@ fn sema_expr(
                 );
                 return SemaErr.CallUnknownFunction;
             };
-            for (fn_call.args.items) |arg| {
-                _ = try sema_expr(alloc, arg, decl_vars, result);
+            if (fn_call.args.items.len != fn_sign.args.items.len) {
+                print_error_line(
+                    "function '{s}' expects {} arguments, found {}",
+                    .{ fn_call.name, fn_sign.args.items.len, fn_call.args.items.len },
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.ArgumentCountMismatch;
+            }
+            for (fn_call.args.items, fn_sign.args.items) |argument_expr, parameter| {
+                const expected_parameter_type_id = try result.resolve_or_create_type(alloc, parameter.type_);
+                try validate_value_for_type(alloc, expected_parameter_type_id, argument_expr, decl_vars, result);
             }
             if (fn_sign.return_type) |return_type| {
                 return try result.resolve_or_create_type(alloc, return_type);
@@ -928,11 +1018,13 @@ fn register_common_fns(alloc: Allocator, fn_names: *std.ArrayList(FnInfoDecl)) !
     });
 }
 
-fn find_fn(args: []FnInfoDecl, needle: []const u8) ?FnInfoDecl {
-    for (args) |arg| {
-        if (std.mem.eql(u8, arg.name, needle)) return arg;
-    }
-    return null;
+fn get_lvalue_root_var_name(expr: Expr) ?[]const u8 {
+    return switch (expr.as) {
+        .var_ => |name| name,
+        .field_access => |field_access| get_lvalue_root_var_name(field_access.object.*),
+        .index_access => |index_access| get_lvalue_root_var_name(index_access.object.*),
+        else => null,
+    };
 }
 
 fn lookup_var(vars: []const VarInfo, needle: []const u8) ?VarInfo {
@@ -1469,6 +1561,155 @@ test "sema operators and expressions validation" {
         \\fn main() {
         \\    var a: [2]u8 = [65, 66];
         \\    put_char(a[-1]);
+        \\}
+    ));
+}
+
+test "sema validates function calls, returns, and duplicate declarations" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Valid functions with const-ref parameters, local mutable copies, and early returns (including inside while loops)
+    _ = try test_run_sema(alloc,
+        \\struct Box { letter: u8 }
+        \\fn pick(flag: bool, a: u8, b: u8) u8 {
+        \\    while flag {
+        \\        var chosen: u8 = a;
+        \\        chosen = b;
+        \\        return chosen;
+        \\    }
+        \\    return b;
+        \\}
+        \\fn maybe_print(box: Box, bytes: [2]u8) {
+        \\    if false {
+        \\        return;
+        \\    }
+        \\    var box_copy: Box = box;
+        \\    box_copy.letter = 67;
+        \\    put_char(box.letter);
+        \\    put_char(box_copy.letter);
+        \\    put_char(bytes[0]);
+        \\}
+        \\fn main() {
+        \\    var ch: u8 = pick(true, 65, 66);
+        \\    ch = pick(false, 65, 66);
+        \\    maybe_print(@Box{ .letter = ch }, "Hi");
+        \\}
+    );
+
+    // Direct reassignment to function parameter is rejected
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\fn mutate(value: i32) {
+        \\    value = 42;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Mutating a field of a struct parameter is rejected
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\struct Box { letter: u8 }
+        \\fn mutate_box(box: Box) {
+        \\    box.letter = 66;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Mutating an element of an array parameter is rejected
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\fn mutate_array(bytes: [2]u8) {
+        \\    bytes[0] = 66;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Duplicate function name
+    try std.testing.expectError(SemaErr.DuplicateFunction, test_run_sema(alloc,
+        \\fn helper() {}
+        \\fn helper() {}
+        \\fn main() {}
+    ));
+
+    // Duplicate builtin function name
+    try std.testing.expectError(SemaErr.DuplicateFunction, test_run_sema(alloc,
+        \\fn put_char(c: u8) {}
+        \\fn main() {}
+    ));
+
+    // Too few arguments
+    try std.testing.expectError(SemaErr.ArgumentCountMismatch, test_run_sema(alloc,
+        \\fn pair(a: u8, b: u8) {}
+        \\fn main() {
+        \\    pair(65);
+        \\}
+    ));
+
+    // Too many arguments
+    try std.testing.expectError(SemaErr.ArgumentCountMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    put_char(65, 66);
+        \\}
+    ));
+
+    // Argument type mismatch
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn take_bool(flag: bool) {}
+        \\fn main() {
+        \\    var number: i32 = 1;
+        \\    take_bool(number);
+        \\}
+    ));
+
+    // Returning a value from a void function
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    return 42;
+        \\}
+    ));
+
+    // Empty return from a non-void function
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn get_value() i32 {
+        \\    return;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Wrong return type
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn get_flag() bool {
+        \\    return 1;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Wrong return type inside nested if block
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn get_byte() u8 {
+        \\    if true {
+        \\        return true;
+        \\    }
+        \\    return 65;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Wrong return type inside while loop
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn get_byte_in_loop() u8 {
+        \\    while true {
+        \\        return true;
+        \\    }
+        \\    return 65;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Assigning void function call to variable
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn do_nothing() {}
+        \\fn main() {
+        \\    var value: i32 = do_nothing();
         \\}
     ));
 }

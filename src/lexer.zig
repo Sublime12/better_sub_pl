@@ -128,7 +128,7 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .bool_op;
             },
-            .else_, .if_, .elseif, .struct_, .var_, .fn_, .while_, .break_, .continue_ => |t| {
+            .else_, .if_, .elseif, .struct_, .var_, .fn_, .while_, .break_, .continue_, .return_ => |t| {
                 l.token = t;
                 l.tokenType = .keyword;
             },
@@ -363,6 +363,9 @@ pub const Lexer = struct {
             } else if (eql("continue", l.name.as_str(l.content))) {
                 l.set_token(.continue_);
                 return true;
+            } else if (eql("return", l.name.as_str(l.content))) {
+                l.set_token(.return_);
+                return true;
             } else if (eql("true", l.name.as_str(l.content))) {
                 l.set_token(.bool_);
                 l.bool_value = true;
@@ -530,6 +533,7 @@ const TokenKind = enum {
     while_,
     break_,
     continue_,
+    return_,
 
     // primary
     int,
@@ -579,6 +583,7 @@ const TokenKind = enum {
             .while_ => "while",
             .break_ => "break",
             .continue_ => "continue",
+            .return_ => "return",
             .int => "int",
             .float => "float",
             .bool_ => "bool",
@@ -1116,6 +1121,43 @@ test "lex modulo, not equal, and logical not operators" {
     l.nexti();
     try expectEqual(false, l.bool_value);
     try expectEqual(.bool_, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex return keyword" {
+    const source_code = "return; return x; return 42;";
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectStrings("return", l.name.as_str(l.content));
+    try expectEqual(.return_, l.token);
+
+    l.nexti();
+    try expectEqual(.semicolon, l.token);
+
+    l.nexti();
+    try expectStrings("return", l.name.as_str(l.content));
+    try expectEqual(.return_, l.token);
+
+    l.nexti();
+    try expectStrings("x", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectEqual(.semicolon, l.token);
+
+    l.nexti();
+    try expectStrings("return", l.name.as_str(l.content));
+    try expectEqual(.return_, l.token);
+
+    l.nexti();
+    try expectEqual(42, l.integer_value);
+    try expectEqual(.int, l.token);
+
+    l.nexti();
+    try expectEqual(.semicolon, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

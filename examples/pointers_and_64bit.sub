@@ -3,11 +3,6 @@ struct Box {
     count: i64,
 }
 
-struct Slice {
-    ptr: *u8,
-    length: u64,
-}
-
 struct Holder {
     letter: u8,
     target: *Box,
@@ -29,10 +24,10 @@ fn fill_letters(buffer: *u8, length: u64, start_letter: u8) {
     }
 }
 
-fn print_slice(slice: Slice) {
+fn print_slice(slice: []u8) {
     var index: u64 = 0;
-    while index < slice.length {
-        put_char(slice.ptr[index]);
+    while index < slice.len {
+        put_char(slice[index]);
         index = index + 1;
     }
 }
@@ -72,7 +67,7 @@ fn main() {
 
     var buffer: [5]u8 = "xxxxx";
     fill_letters(&buffer[0], 5, 71);
-    var slice: Slice = @Slice{ .ptr = &buffer[0], .length = 5 };
+    var slice: []u8 = @slice(&buffer[0], 0, 5);
     print_slice(slice);
 
     var box2: Box = @Box{ .letter = 76, .count = 2 };

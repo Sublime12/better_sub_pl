@@ -1199,3 +1199,42 @@ test "lex ampersand, deref, and 64-bit integer literals" {
     l.nexti();
     try expectEqual(.end, l.token);
 }
+
+test "lex slice type and @slice expression" {
+    const source_code = "[]u8 @slice(arr, 0, 5)";
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectEqual(.obracket, l.token);
+    l.nexti();
+    try expectEqual(.cbracket, l.token);
+    l.nexti();
+    try expectStrings("u8", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectEqual(.at, l.token);
+    l.nexti();
+    try expectStrings("slice", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+    l.nexti();
+    try expectEqual(.oparen, l.token);
+    l.nexti();
+    try expectStrings("arr", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+    l.nexti();
+    try expectEqual(.comma, l.token);
+    l.nexti();
+    try expectEqual(@as(?i64, 0), l.integer_value);
+    try expectEqual(.int, l.token);
+    l.nexti();
+    try expectEqual(.comma, l.token);
+    l.nexti();
+    try expectEqual(@as(?i64, 5), l.integer_value);
+    try expectEqual(.int, l.token);
+    l.nexti();
+    try expectEqual(.cparen, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}

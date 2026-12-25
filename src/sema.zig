@@ -42,6 +42,7 @@ pub const SemaErr = error{
     NotAStruct,
     NotAnArray,
     NotAPointer,
+    InvalidSlice,
     ArrayLengthMismatch,
     IndexOutOfBounds,
     RecursiveStruct,
@@ -87,6 +88,39 @@ pub const SemaResult = struct {
         return null;
     }
 
+    pub fn lookup_slice_type(self: SemaResult, element_type_id: TypeId) ?TypeId {
+        for (self.types.items, 0..) |type_info, index| {
+            switch (type_info.kind) {
+                .slice => |slice_type| {
+                    if (slice_type.element_type_id == element_type_id) {
+                        return index;
+                    }
+                },
+                else => {},
+            }
+        }
+        return null;
+    }
+
+    pub fn intern_slice_type(self: *SemaResult, alloc: Allocator, element_type_id: TypeId) SemaErr!TypeId {
+        _ = try self.intern_pointer_type(alloc, element_type_id);
+        if (self.lookup_slice_type(element_type_id)) |existing_id| {
+            return existing_id;
+        }
+        const element_type = self.get_type(element_type_id);
+        const slice_name = try std.fmt.allocPrint(alloc, "[]{s}", .{element_type.name});
+        const type_id = self.types.items.len;
+        try self.types.append(alloc, .{
+            .name = slice_name,
+            .size = 16,
+            .alignment = 8,
+            .kind = .{ .slice = .{
+                .element_type_id = element_type_id,
+            } },
+        });
+        return type_id;
+    }
+
     pub fn lookup_pointer_type(self: SemaResult, pointee_type_id: TypeId) ?TypeId {
         for (self.types.items, 0..) |type_info, index| {
             switch (type_info.kind) {
@@ -125,6 +159,10 @@ pub const SemaResult = struct {
             .array => |array_type| {
                 const element_type_id = self.resolve_type_expr(array_type.element_type.*) orelse return null;
                 return self.lookup_array_type(element_type_id, array_type.length);
+            },
+            .slice => |slice_type| {
+                const element_type_id = self.resolve_type_expr(slice_type.element_type.*) orelse return null;
+                return self.lookup_slice_type(element_type_id);
             },
             .pointer => |pointer_type| {
                 const pointee_type_id = self.resolve_type_expr(pointer_type.pointee_type.*) orelse return null;
@@ -165,6 +203,10 @@ pub const SemaResult = struct {
                     } },
                 });
                 return type_id;
+            },
+            .slice => |slice_type| {
+                const element_type_id = try self.resolve_or_create_type(alloc, slice_type.element_type.*);
+                return self.intern_slice_type(alloc, element_type_id);
             },
             .pointer => |pointer_type| {
                 const pointee_type_id = try self.resolve_or_create_type(alloc, pointer_type.pointee_type.*);
@@ -304,7 +346,7 @@ fn resolve_type_dependencies(
         .array => |array_type| {
             try resolve_type_dependencies(alloc, array_type.element_type.*, pending, states, result);
         },
-        .pointer => {},
+        .slice, .pointer => {},
     }
 }
 
@@ -548,8 +590,30 @@ fn validate_value_for_type(
 
     switch (value_expr.as) {
         .array_init => |array_init| {
-            const array_type = switch (target_type.kind) {
-                .array => |array_info| array_info,
+            switch (target_type.kind) {
+                .array => |array_type| {
+                    if (array_init.elements.items.len != array_type.length) {
+                        print_error_line(
+                            "array length mismatch: expected {}, found {}",
+                            .{ array_type.length, array_init.elements.items.len },
+                            value_expr.file_path,
+                            value_expr.file_content,
+                            value_expr.cursor,
+                        );
+                        return SemaErr.ArrayLengthMismatch;
+                    }
+
+                    for (array_init.elements.items) |element| {
+                        try validate_value_for_type(alloc, array_type.element_type_id, element, decl_vars, result);
+                    }
+                    return;
+                },
+                .slice => |slice_type| {
+                    for (array_init.elements.items) |element| {
+                        try validate_value_for_type(alloc, slice_type.element_type_id, element, decl_vars, result);
+                    }
+                    return;
+                },
                 else => {
                     print_error_line(
                         "cannot initialize non-array type '{s}' with array literal",
@@ -560,23 +624,7 @@ fn validate_value_for_type(
                     );
                     return SemaErr.TypeMismatch;
                 },
-            };
-
-            if (array_init.elements.items.len != array_type.length) {
-                print_error_line(
-                    "array length mismatch: expected {}, found {}",
-                    .{ array_type.length, array_init.elements.items.len },
-                    value_expr.file_path,
-                    value_expr.file_content,
-                    value_expr.cursor,
-                );
-                return SemaErr.ArrayLengthMismatch;
             }
-
-            for (array_init.elements.items) |element| {
-                try validate_value_for_type(alloc, array_type.element_type_id, element, decl_vars, result);
-            }
-            return;
         },
         .str => |string_bytes| {
             switch (target_type.kind) {
@@ -602,6 +650,18 @@ fn validate_value_for_type(
                         return SemaErr.ArrayLengthMismatch;
                     }
                 },
+                .slice => |slice_type| {
+                    if (slice_type.element_type_id != U8_TYPE_ID) {
+                        print_error_line(
+                            "string literal can only initialize []u8 slice, expected '{s}'",
+                            .{target_type.name},
+                            value_expr.file_path,
+                            value_expr.file_content,
+                            value_expr.cursor,
+                        );
+                        return SemaErr.TypeMismatch;
+                    }
+                },
                 .struct_, .pointer => {
                     print_error_line(
                         "cannot initialize type '{s}' with string literal",
@@ -620,6 +680,28 @@ fn validate_value_for_type(
     }
 
     const value_type_id = try sema_expr(alloc, value_expr, decl_vars, result);
+    if (target_type.kind == .slice) {
+        if (value_type_id) |resolved_value_type_id| {
+            const value_type = result.get_type(resolved_value_type_id);
+            if (value_type.kind == .array and
+                value_type.kind.array.element_type_id == target_type.kind.slice.element_type_id)
+            {
+                if (try is_valid_lvalue(alloc, value_expr, decl_vars, result) and
+                    !try is_lvalue_mutable(alloc, value_expr, decl_vars, result))
+                {
+                    print_error_line(
+                        "cannot coerce immutable array parameter to mutable slice",
+                        .{},
+                        value_expr.file_path,
+                        value_expr.file_content,
+                        value_expr.cursor,
+                    );
+                    return SemaErr.AssignToImmutable;
+                }
+                return;
+            }
+        }
+    }
     if (!is_assignable(target_type_id, value_type_id, value_expr)) {
         print_error_line(
             "type mismatch (expected {s})",
@@ -656,7 +738,7 @@ fn check_condition_expr(
     if (condition_type_id) |type_id| {
         const condition_type = result.get_type(type_id);
         switch (condition_type.kind) {
-            .struct_, .array, .pointer => {
+            .struct_, .array, .slice, .pointer => {
                 print_error_line(
                     "cannot use type '{s}' as condition",
                     .{condition_type.name},
@@ -688,7 +770,13 @@ fn is_valid_lvalue(
 ) SemaErr!bool {
     return switch (expr.as) {
         .var_, .deref => true,
-        .field_access => |field_access| is_valid_lvalue(alloc, field_access.object.*, decl_vars, result),
+        .field_access => |field_access| {
+            if (!try is_valid_lvalue(alloc, field_access.object.*, decl_vars, result)) {
+                return false;
+            }
+            const object_type_id = (try sema_expr(alloc, field_access.object.*, decl_vars, result)) orelse return false;
+            return result.get_type(object_type_id).kind == .struct_;
+        },
         .index_access => |index_access| {
             switch (index_access.object.as) {
                 .str, .array_init, .arith, .bool_, .unary, .binary, .struct_init, .address_of => return false,
@@ -699,11 +787,12 @@ fn is_valid_lvalue(
             }
             const object_type_id = try sema_expr(alloc, index_access.object.*, decl_vars, result);
             if (object_type_id) |resolved_id| {
-                return result.get_type(resolved_id).kind == .pointer;
+                const kind = result.get_type(resolved_id).kind;
+                return kind == .pointer or kind == .slice;
             }
             return false;
         },
-        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init, .address_of => false,
+        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init, .slice_expr, .address_of => false,
     };
 }
 
@@ -723,13 +812,25 @@ fn is_lvalue_mutable(
         .index_access => |index_access| {
             const object_type_id = try sema_expr(alloc, index_access.object.*, decl_vars, result);
             if (object_type_id) |resolved_id| {
-                if (result.get_type(resolved_id).kind == .pointer) {
+                const kind = result.get_type(resolved_id).kind;
+                if (kind == .pointer or kind == .slice) {
                     return true;
                 }
             }
             return is_lvalue_mutable(alloc, index_access.object.*, decl_vars, result);
         },
         else => false,
+    };
+}
+
+fn try_eval_constant_int(expr: Expr) ?i64 {
+    return switch (expr.as) {
+        .arith => |arith| arith.int_value,
+        .unary => |unary| if (unary.operator == .negate and unary.operand.as == .arith)
+            -unary.operand.as.arith.int_value
+        else
+            null,
+        else => null,
     };
 }
 
@@ -1003,8 +1104,49 @@ fn sema_expr(
                 return SemaErr.NotAStruct;
             };
             const object_type = result.get_type(object_type_id);
-            const struct_type = switch (object_type.kind) {
-                .struct_ => |struct_info| struct_info,
+            switch (object_type.kind) {
+                .struct_ => |struct_type| {
+                    const field = struct_type.get_field(field_access.field) orelse {
+                        print_error_line(
+                            "struct '{s}' has no field '{s}'",
+                            .{ object_type.name, field_access.field },
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.UnknownField;
+                    };
+                    return field.type_id;
+                },
+                .slice => |slice_type| {
+                    if (std.mem.eql(u8, field_access.field, "ptr")) {
+                        return try result.intern_pointer_type(alloc, slice_type.element_type_id);
+                    }
+                    if (std.mem.eql(u8, field_access.field, "len")) {
+                        return U64_TYPE_ID;
+                    }
+                    print_error_line(
+                        "slice type '{s}' has no property '{s}'",
+                        .{ object_type.name, field_access.field },
+                        expr.file_path,
+                        expr.file_content,
+                        expr.cursor,
+                    );
+                    return SemaErr.UnknownField;
+                },
+                .array => {
+                    if (std.mem.eql(u8, field_access.field, "len")) {
+                        return U64_TYPE_ID;
+                    }
+                    print_error_line(
+                        "array type '{s}' has no property '{s}'",
+                        .{ object_type.name, field_access.field },
+                        expr.file_path,
+                        expr.file_content,
+                        expr.cursor,
+                    );
+                    return SemaErr.UnknownField;
+                },
                 else => {
                     print_error_line(
                         "cannot access field '{s}' on non-struct type '{s}'",
@@ -1015,18 +1157,7 @@ fn sema_expr(
                     );
                     return SemaErr.NotAStruct;
                 },
-            };
-            const field = struct_type.get_field(field_access.field) orelse {
-                print_error_line(
-                    "struct '{s}' has no field '{s}'",
-                    .{ object_type.name, field_access.field },
-                    expr.file_path,
-                    expr.file_content,
-                    expr.cursor,
-                );
-                return SemaErr.UnknownField;
-            };
-            return field.type_id;
+            }
         },
         .index_access => |index_access| {
             const object_type_id = (try sema_expr(alloc, index_access.object.*, decl_vars, result)) orelse {
@@ -1055,15 +1186,7 @@ fn sema_expr(
 
             switch (object_type.kind) {
                 .array => |array_type| {
-                    const maybe_constant_index: ?i64 = switch (index_access.index.as) {
-                        .arith => |arith| arith.int_value,
-                        .unary => |unary| if (unary.operator == .negate and unary.operand.as == .arith)
-                            -unary.operand.as.arith.int_value
-                        else
-                            null,
-                        else => null,
-                    };
-                    if (maybe_constant_index) |constant_index| {
+                    if (try_eval_constant_int(index_access.index.*)) |constant_index| {
                         if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
                             print_error_line(
                                 "array index {} out of bounds for length {}",
@@ -1078,6 +1201,21 @@ fn sema_expr(
 
                     return array_type.element_type_id;
                 },
+                .slice => |slice_type| {
+                    if (try_eval_constant_int(index_access.index.*)) |constant_index| {
+                        if (constant_index < 0) {
+                            print_error_line(
+                                "slice index {} cannot be negative",
+                                .{constant_index},
+                                index_access.index.file_path,
+                                index_access.index.file_content,
+                                index_access.index.cursor,
+                            );
+                            return SemaErr.IndexOutOfBounds;
+                        }
+                    }
+                    return slice_type.element_type_id;
+                },
                 .pointer => |pointer_type| {
                     return pointer_type.pointee_type_id;
                 },
@@ -1090,6 +1228,129 @@ fn sema_expr(
                         expr.cursor,
                     );
                     return SemaErr.NotAnArray;
+                },
+            }
+        },
+        .slice_expr => |slice_expr| {
+            const object_type_id = (try sema_expr(alloc, slice_expr.object.*, decl_vars, result)) orelse {
+                print_error_line(
+                    "cannot slice untyped expression",
+                    .{},
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.InvalidSlice;
+            };
+            const object_type = result.get_type(object_type_id);
+
+            const start_type_id = try sema_expr(alloc, slice_expr.start.*, decl_vars, result);
+            if (!is_integer_type(start_type_id)) {
+                print_error_line(
+                    "slice start bound must be an integer",
+                    .{},
+                    slice_expr.start.file_path,
+                    slice_expr.start.file_content,
+                    slice_expr.start.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+
+            const end_type_id = try sema_expr(alloc, slice_expr.end.*, decl_vars, result);
+            if (!is_integer_type(end_type_id)) {
+                print_error_line(
+                    "slice end bound must be an integer",
+                    .{},
+                    slice_expr.end.file_path,
+                    slice_expr.end.file_content,
+                    slice_expr.end.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+
+            const maybe_start = try_eval_constant_int(slice_expr.start.*);
+            const maybe_end = try_eval_constant_int(slice_expr.end.*);
+
+            if (maybe_start) |constant_start| {
+                if (constant_start < 0) {
+                    print_error_line(
+                        "slice start index {} cannot be negative",
+                        .{constant_start},
+                        expr.file_path,
+                        expr.file_content,
+                        expr.cursor,
+                    );
+                    return SemaErr.IndexOutOfBounds;
+                }
+            }
+            if (maybe_end) |constant_end| {
+                if (constant_end < 0) {
+                    print_error_line(
+                        "slice end index {} cannot be negative",
+                        .{constant_end},
+                        expr.file_path,
+                        expr.file_content,
+                        expr.cursor,
+                    );
+                    return SemaErr.IndexOutOfBounds;
+                }
+            }
+            if (maybe_start != null and maybe_end != null and maybe_start.? > maybe_end.?) {
+                print_error_line(
+                    "slice start index {} exceeds end index {}",
+                    .{ maybe_start.?, maybe_end.? },
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.IndexOutOfBounds;
+            }
+
+            switch (object_type.kind) {
+                .array => |array_type| {
+                    if (try is_valid_lvalue(alloc, slice_expr.object.*, decl_vars, result) and
+                        !try is_lvalue_mutable(alloc, slice_expr.object.*, decl_vars, result))
+                    {
+                        print_error_line(
+                            "cannot slice immutable array parameter into mutable slice",
+                            .{},
+                            expr.file_path,
+                            expr.file_content,
+                            expr.cursor,
+                        );
+                        return SemaErr.AssignToImmutable;
+                    }
+
+                    if (maybe_end) |constant_end| {
+                        if (@as(usize, @intCast(constant_end)) > array_type.length) {
+                            print_error_line(
+                                "slice end index {} out of bounds for length {}",
+                                .{ constant_end, array_type.length },
+                                expr.file_path,
+                                expr.file_content,
+                                expr.cursor,
+                            );
+                            return SemaErr.IndexOutOfBounds;
+                        }
+                    }
+
+                    return try result.intern_slice_type(alloc, array_type.element_type_id);
+                },
+                .slice => {
+                    return object_type_id;
+                },
+                .pointer => |pointer_type| {
+                    return try result.intern_slice_type(alloc, pointer_type.pointee_type_id);
+                },
+                else => {
+                    print_error_line(
+                        "cannot slice value of type '{s}'",
+                        .{object_type.name},
+                        expr.file_path,
+                        expr.file_content,
+                        expr.cursor,
+                    );
+                    return SemaErr.InvalidSlice;
                 },
             }
         },
@@ -1969,6 +2230,140 @@ test "sema i64, u64, mutable pointers, and immutability rules" {
         \\    if pointer {
         \\        put_char(65);
         \\    }
+        \\}
+    ));
+}
+
+test "sema slice types, slicing, coercion, properties, and validation errors" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Valid slice types, recursive struct with []Node, @slice on arrays/slices/pointers, coercion, mutating elements through slice param
+    const result = try test_run_sema(alloc,
+        \\struct TreeNode {
+        \\    value: i32,
+        \\    children: []TreeNode,
+        \\}
+        \\fn fill_slice(items: []u8) []u8 {
+        \\    items[0] = 65;
+        \\    var count: u64 = items.len;
+        \\    var pointer: *u8 = items.ptr;
+        \\    return @slice(pointer, 0, count);
+        \\}
+        \\fn main() {
+        \\    var bytes: [5]u8 = "Hello";
+        \\    var array_len: u64 = bytes.len;
+        \\    var full: []u8 = bytes;
+        \\    var sub: []u8 = @slice(bytes, 1, 4);
+        \\    var tail: []u8 = @slice(sub, 1, sub.len);
+        \\    var head: []u8 = @slice(tail, 0, 1);
+        \\    var literal: []u8 = "World";
+        \\    var numbers: []i32 = [1, 2, 3];
+        \\    var result_slice: []u8 = fill_slice(bytes);
+        \\    result_slice[0] = literal[0];
+        \\    put_char(head[0]);
+        \\    if array_len == 5 and numbers.len == 3 {
+        \\        put_char(full[0]);
+        \\    }
+        \\}
+    );
+
+    const tree_id = result.lookup_type_by_name("TreeNode").?;
+    const tree_type = result.get_type(tree_id);
+    try std.testing.expectEqual(@as(usize, 8), tree_type.alignment);
+    try std.testing.expectEqual(@as(usize, 24), tree_type.size);
+
+    // Reassigning slice parameter binding itself is forbidden
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\fn bad(a: []u8, b: []u8) {
+        \\    a = b;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Coercing or slicing an immutable array parameter is forbidden
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\fn bad(arr: [3]u8) {
+        \\    var s: []u8 = arr;
+        \\}
+        \\fn main() {}
+    ));
+
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\fn bad(arr: [3]u8) {
+        \\    var s: []u8 = @slice(arr, 0, 2);
+        \\}
+        \\fn main() {}
+    ));
+
+    // Assigning to slice .len or .ptr or array .len is forbidden
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    var s: []u8 = "hi";
+        \\    s.len = 1;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    var s: []u8 = "hi";
+        \\    s.ptr = s.ptr;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    var arr: [2]u8 = "hi";
+        \\    arr.len = 1;
+        \\}
+    ));
+
+    // Slicing a non-sliceable type is forbidden
+    try std.testing.expectError(SemaErr.InvalidSlice, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 42;
+        \\    var s: []i32 = @slice(x, 0, 1);
+        \\}
+    ));
+
+    // Constant slice bounds out of range are rejected at compile time
+    try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
+        \\fn main() {
+        \\    var arr: [3]u8 = "abc";
+        \\    var s: []u8 = @slice(arr, 0, 4);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
+        \\fn main() {
+        \\    var arr: [3]u8 = "abc";
+        \\    var s: []u8 = @slice(arr, 2, 1);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
+        \\fn main() {
+        \\    var s: []u8 = "abc";
+        \\    put_char(s[-1]);
+        \\}
+    ));
+
+    // Slice cannot be used as condition
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var s: []u8 = "abc";
+        \\    if s {
+        \\        put_char(65);
+        \\    }
+        \\}
+    ));
+
+    // Element type mismatch between []u8 and []i32
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var arr: [2]i32 = [1, 2];
+        \\    var s: []u8 = arr;
         \\}
     ));
 }

@@ -1,0 +1,5 @@
+fn main() {
+    var bytes: [3]u8 = "ABC";
+    var index: i32 = -1;
+    put_char(bytes[index]);
+}

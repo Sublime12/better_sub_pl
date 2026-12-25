@@ -4,6 +4,8 @@ const TestCase = struct {
     name: []const u8,
     file_path: []const u8,
     expected_stdout: []const u8,
+    expected_stderr: []const u8 = "",
+    expected_exit_code: u8 = 0,
 };
 
 const test_cases = [_]TestCase{
@@ -72,6 +74,39 @@ const test_cases = [_]TestCase{
         .file_path = "examples/pointers_and_64bit.sub",
         .expected_stdout = "ABCDEFGHIJKLMNO",
     },
+    .{
+        .name = "slices []T, @slice, coercion, properties, and bounds-checked indexing",
+        .file_path = "examples/slices.sub",
+        .expected_stdout = "ABCDEFGHIJKLMNOPQRSTUV",
+    },
+    .{
+        .name = "runtime bounds check fails on dynamic array index >= len",
+        .file_path = "examples/bounds_array_oob.sub",
+        .expected_stdout = "",
+        .expected_stderr = "index out of bounds\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime bounds check fails on dynamic negative array index",
+        .file_path = "examples/bounds_array_neg.sub",
+        .expected_stdout = "",
+        .expected_stderr = "index out of bounds\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime bounds check fails on slice index >= len",
+        .file_path = "examples/bounds_slice_oob.sub",
+        .expected_stdout = "",
+        .expected_stderr = "index out of bounds\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime bounds check fails on @slice range out of bounds",
+        .file_path = "examples/bounds_slice_range.sub",
+        .expected_stdout = "",
+        .expected_stderr = "index out of bounds\n",
+        .expected_exit_code = 1,
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -103,8 +138,11 @@ pub fn main(init: std.process.Init) !void {
         defer alloc.free(run_res.stdout);
         defer alloc.free(run_res.stderr);
 
-        if (run_res.term != .exited or run_res.term.exited != 0) {
-            std.debug.print("[FAIL] {s}: binary exited with {}\n", .{ tc.name, run_res.term });
+        if (run_res.term != .exited or run_res.term.exited != tc.expected_exit_code) {
+            std.debug.print(
+                "[FAIL] {s}: expected exit code {}, got {}\n",
+                .{ tc.name, tc.expected_exit_code, run_res.term },
+            );
             failed += 1;
             continue;
         }
@@ -113,6 +151,15 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print(
                 "[FAIL] {s}: expected stdout \"{s}\", got \"{s}\"\n",
                 .{ tc.name, tc.expected_stdout, run_res.stdout },
+            );
+            failed += 1;
+            continue;
+        }
+
+        if (!std.mem.eql(u8, tc.expected_stderr, run_res.stderr)) {
+            std.debug.print(
+                "[FAIL] {s}: expected stderr \"{s}\", got \"{s}\"\n",
+                .{ tc.name, tc.expected_stderr, run_res.stderr },
             );
             failed += 1;
             continue;

@@ -100,8 +100,16 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !voi
     for (ast.decls.items) |decl| {
         switch (decl.kind) {
             .import_decl, .struct_decl => {},
-            .fn_decl => |fn_decl| try gen_fn(alloc, w, fn_decl, sema_result, &label_counter),
+            .fn_decl => |fn_decl| {
+                if (fn_decl.signature.type_params.items.len == 0) {
+                    try gen_fn(alloc, w, fn_decl, sema_result, &label_counter);
+                }
+            },
         }
+    }
+
+    for (sema_result.monomorphized_fns.items) |fn_decl| {
+        try gen_fn(alloc, w, fn_decl, sema_result, &label_counter);
     }
 }
 
@@ -305,6 +313,7 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
+        .size_of => U64_TYPE_ID,
         .address_of => |address_of| {
             const operand_type_id = resolve_expr_type_id(address_of.operand.*, var_types, sema_result);
             return sema_result.lookup_pointer_type(operand_type_id) orelse
@@ -427,6 +436,7 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
             panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
+        .size_of => U64_TYPE_ID,
         .address_of => |address_of| {
             const operand_type_id = resolve_context_expr_type_id(context, address_of.operand.*);
             return context.sema_result.lookup_pointer_type(operand_type_id) orelse
@@ -623,7 +633,7 @@ fn calculate_rax_expr_stack_size(
 ) usize {
     var current = start_offset;
     switch (expr.kind) {
-        .int_literal, .float_literal, .bool_literal, .string_literal, .struct_init, .array_init, .slice_expr => {},
+        .int_literal, .float_literal, .bool_literal, .string_literal, .struct_init, .array_init, .slice_expr, .size_of => {},
         .c_string_literal => |string_bytes| {
             current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
         },
@@ -686,7 +696,7 @@ fn calculate_store_expr_stack_size(
     var current = start_offset;
     const destination_type = sema_result.get_type(destination_type_id);
     switch (expr.kind) {
-        .int_literal, .float_literal, .bool_literal => {},
+        .int_literal, .float_literal, .bool_literal, .size_of => {},
         .string_literal => |string_bytes| {
             if (destination_type.kind == .slice) {
                 current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
@@ -1042,7 +1052,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                             try gen_expr_to_rax(context, w, expr);
                         }
                     },
-                    .int_literal, .float_literal, .bool_literal, .string_literal, .c_string_literal, .identifier, .struct_init, .field_access, .array_init, .index_access => panic(
+                    .int_literal, .float_literal, .bool_literal, .string_literal, .c_string_literal, .identifier, .struct_init, .field_access, .array_init, .index_access, .size_of => panic(
                         "panic with {}",
                         .{std.meta.activeTag(expr.kind)},
                     ),
@@ -1365,7 +1375,7 @@ fn gen_store_expr_at(
                 print(w, ", {s}\n", .{register_for_size(destination_type.size)});
             }
         },
-        .unary, .binary, .cast, .syscall, .address_of => {
+        .unary, .binary, .cast, .size_of, .syscall, .address_of => {
             if (is_float_type(destination_type_id)) {
                 try gen_float_expr_to_xmm0(context, w, expr, destination_type_id);
                 if (destination_type_id == F32_TYPE_ID) {
@@ -1636,7 +1646,7 @@ fn gen_store_expr_to_saved_address(
                 });
             }
         },
-        .unary, .binary, .cast, .syscall, .address_of => {
+        .unary, .binary, .cast, .size_of, .syscall, .address_of => {
             if (is_float_type(destination_type_id)) {
                 try gen_float_expr_to_xmm0(context, w, expr, destination_type_id);
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
@@ -2278,6 +2288,12 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         },
         .cast => |cast_expr| {
             try gen_cast_expr_to_rax(context, w, cast_expr);
+        },
+        .size_of => |size_of_expr| {
+            const target_type_id = context.sema_result.resolve_type_expr(size_of_expr.target_type) orelse
+                panic("@size_of target type not found in codegen", .{});
+            const target_type = context.sema_result.get_type(target_type_id);
+            gen_load_immediate_to_rax(w, @intCast(target_type.size));
         },
         .syscall => |syscall_expr| {
             try gen_syscall_expr_to_rax(context, w, syscall_expr);
@@ -2957,7 +2973,7 @@ fn print(w: *Writer, comptime fmt: []const u8, args: anytype) void {
 
 fn test_compile_to_assembly(alloc: Allocator, source: []const u8) ![]u8 {
     var lexer = Lexer.init(source, "test.sub");
-    const ast = try parse(&lexer, alloc);
+    var ast = try parse(&lexer, alloc);
     const sema_result = try sema(alloc, &ast);
 
     var assembly: std.Io.Writer.Allocating = .init(alloc);
@@ -3562,4 +3578,40 @@ test "codegen floating-point primitives (f32, f64) SSE2 arithmetic, comparisons,
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mulsd xmm0, xmm1\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cvttsd2si rax, xmm0\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  ucomiss xmm0, xmm1\n") != null);
+}
+
+test "codegen generics monomorphization and @size_of" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\struct Pair<A, B> {
+        \\    first: A,
+        \\    second: B,
+        \\}
+        \\fn swap<T>(a: *T, b: *T) {
+        \\    var tmp: T = a.*;
+        \\    a.* = b.*;
+        \\    b.* = tmp;
+        \\}
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    var y: i32 = 2;
+        \\    swap(&x, &y);
+        \\    var fx: f64 = 1.5;
+        \\    var fy: f64 = 2.5;
+        \\    swap(&fx, &fy);
+        \\    var sz: u64 = @size_of(Pair<u8, i64>);
+        \\    if sz == 16 and x == 2 and fx == 2.5 {
+        \\        #exit(0);
+        \\    }
+        \\}
+    );
+
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "swap__L_i32_R:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "swap__L_f64_R:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  call swap__L_i32_R\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  call swap__L_f64_R\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 16\n") != null);
 }

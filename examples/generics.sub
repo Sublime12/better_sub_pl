@@ -1,0 +1,136 @@
+struct Box<T> {
+    value: T,
+}
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+struct Node<T> {
+    element: T,
+    next: *Node<T>,
+}
+
+fn identity<T>(value: T) T {
+    return value;
+}
+
+fn swap<T>(a: *T, b: *T) {
+    var tmp: T = a.*;
+    a.* = b.*;
+    b.* = tmp;
+}
+
+fn max<T>(a: T, b: T) T {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn wrap_pair<A, B>(a: A, b: B) Box<Pair<A, B>> {
+    return @Box<Pair<A, B>>{
+        .value = @Pair<A, B>{ .first = a, .second = b },
+    };
+}
+
+fn unwrap<T>(b: Box<T>) T {
+    return b.value;
+}
+
+fn sum_slice<T>(items: []T, zero: T) T {
+    var total: T = zero;
+    var index: u64 = 0;
+    while index < items.len {
+        total = total + items[index];
+        index = index + 1;
+    }
+    return total;
+}
+
+fn countdown_sum<T>(n: T, zero: T, one: T) T {
+    if n == zero {
+        return zero;
+    }
+    return n + countdown_sum(n - one, zero, one);
+}
+
+fn byte_size<T>() u64 {
+    return @size_of(T);
+}
+
+fn alloc_slice<T>(count: u64) []T {
+    var total_bytes: u64 = count * @size_of(T);
+    var raw: *u8 = #mmap(0, total_bytes, 3, 34, -1, 0);
+    var typed: *T = raw as *T;
+    return @slice(typed, 0, count);
+}
+
+fn main() {
+    // A: Generic structs and nested generic structs
+    var pair: Pair<i32, f64> = @Pair<i32, f64>{ .first = 42, .second = 3.5 };
+    var boxed: Box<Pair<i32, f64>> = wrap_pair(pair.first, pair.second);
+    var inner: Pair<i32, f64> = unwrap(boxed);
+    if inner.first == 42 and inner.second == 3.5 {
+        #write(1, c"A", 1);
+    }
+
+    // B: Explicit and inferred generic function calls across multiple types
+    var a: i32 = identity<i32>(10);
+    var b: i32 = 25;
+    swap(&a, &b);
+
+    var fa: f64 = 1.25;
+    var fb: f64 = 4.75;
+    swap(&fa, &fb);
+
+    var big: i64 = 5000000000;
+    if a == 25 and b == 10 and fa == 4.75 and fb == 1.25 and max(big, 10) == 5000000000 and max(1.5, 2.5) == 2.5 {
+        #write(1, c"B", 1);
+    }
+
+    // C: Recursive pointer generic struct (linked list)
+    var tail: Node<i32>;
+    tail.element = 30;
+    var mid: Node<i32> = @Node<i32>{ .element = 20, .next = &tail };
+    var head: Node<i32> = @Node<i32>{ .element = 10, .next = &mid };
+    var list_sum: i32 = head.element + head.next.*.element + head.next.*.next.*.element;
+    if list_sum == 60 {
+        #write(1, c"C", 1);
+    }
+
+    // D: Generic slice function with array-to-slice inference
+    var ints: [4]i32 = [1, 2, 3, 4];
+    var floats: [3]f64 = [0.5, 1.5, 2.0];
+    if sum_slice(ints, 0) == 10 and sum_slice(floats, 0.0) == 4.0 {
+        #write(1, c"D", 1);
+    }
+
+    // E: Recursive generic function across integer and float widths
+    var sum_i64: i64 = countdown_sum<i64>(5, 0, 1);
+    var sum_u16: u16 = countdown_sum<u16>(6, 0, 1);
+    if sum_i64 == 15 and sum_u16 == 21 {
+        #write(1, c"E", 1);
+    }
+
+    // F: @size_of(Type) on primitives, generic structs, type params, and generic #mmap allocator
+    var s_u8: u64 = @size_of(u8);
+    var s_i16: u64 = @size_of(i16);
+    var s_i32: u64 = @size_of(i32);
+    var s_f64: u64 = @size_of(f64);
+    var s_pair: u64 = byte_size<Pair<u8, i64>>();
+    var s_node: u64 = @size_of(Node<i32>);
+
+    var dyn_nums: []i64 = alloc_slice<i64>(4);
+    dyn_nums[0] = 100;
+    dyn_nums[1] = 200;
+    dyn_nums[2] = 300;
+    dyn_nums[3] = 400;
+    var dyn_sum: i64 = sum_slice(dyn_nums, 0);
+    #munmap(dyn_nums.ptr as *u8, dyn_nums.len * @size_of(i64));
+
+    if s_u8 == 1 and s_i16 == 2 and s_i32 == 4 and s_f64 == 8 and s_pair == 16 and s_node == 16 and dyn_sum == 1000 {
+        #write(1, c"F", 1);
+    }
+}

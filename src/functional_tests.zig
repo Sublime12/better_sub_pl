@@ -222,6 +222,11 @@ const test_cases = [_]TestCase{
         .expected_stderr = "invalid cast\n",
         .expected_exit_code = 1,
     },
+    .{
+        .name = "generics structs, functions, type inference, recursion, and @size_of",
+        .file_path = "examples/generics.sub",
+        .expected_stdout = "ABCDEF",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

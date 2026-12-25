@@ -28,11 +28,17 @@ pub const PointerTypeExpr = struct {
     pointee_type: *TypeExpr,
 };
 
+pub const GenericTypeExpr = struct {
+    name: []const u8,
+    type_args: std.ArrayList(TypeExpr),
+};
+
 pub const TypeExprKind = union(enum) {
     named: []const u8,
     array: ArrayTypeExpr,
     slice: SliceTypeExpr,
     pointer: PointerTypeExpr,
+    generic_instance: GenericTypeExpr,
 };
 
 pub const TypeExpr = struct {
@@ -76,6 +82,20 @@ pub const TypeExpr = struct {
         };
     }
 
+    pub fn create_generic(
+        name: []const u8,
+        type_args: std.ArrayList(TypeExpr),
+        location: SourceLocation,
+    ) TypeExpr {
+        return .{
+            .location = location,
+            .kind = .{ .generic_instance = .{
+                .name = name,
+                .type_args = type_args,
+            } },
+        };
+    }
+
     pub fn create_builtin(name: []const u8) TypeExpr {
         return .{
             .kind = .{ .named = name },
@@ -96,6 +116,16 @@ pub const TypeExpr = struct {
             .pointer => |pointer_type| {
                 try writer.print("*", .{});
                 try pointer_type.pointee_type.print(writer);
+            },
+            .generic_instance => |generic_type| {
+                try writer.print("{s}<", .{generic_type.name});
+                for (generic_type.type_args.items, 0..) |type_arg, index| {
+                    try type_arg.print(writer);
+                    if (index < generic_type.type_args.items.len - 1) {
+                        try writer.print(", ", .{});
+                    }
+                }
+                try writer.print(">", .{});
             },
         }
     }
@@ -141,6 +171,7 @@ pub const ProgramDecl = struct {
 
     pub fn create_struct(
         name: []const u8,
+        type_params: std.ArrayList([]const u8),
         fields: std.ArrayList(StructFieldDecl),
         location: SourceLocation,
     ) ProgramDecl {
@@ -148,6 +179,7 @@ pub const ProgramDecl = struct {
             .location = location,
             .kind = .{ .struct_decl = .{
                 .name = name,
+                .type_params = type_params,
                 .fields = fields,
             } },
         };
@@ -155,6 +187,7 @@ pub const ProgramDecl = struct {
 
     pub fn create_fn(
         name: []const u8,
+        type_params: std.ArrayList([]const u8),
         args: std.ArrayList(Arg),
         body: BlockStmt,
         return_type: ?TypeExpr,
@@ -165,6 +198,7 @@ pub const ProgramDecl = struct {
             .kind = .{ .fn_decl = .{
                 .signature = .{
                     .name = name,
+                    .type_params = type_params,
                     .args = args,
                     .return_type = return_type,
                     .location = location,
@@ -204,11 +238,23 @@ pub const StructDecl = struct {
     const Self = @This();
 
     name: []const u8,
+    type_params: std.ArrayList([]const u8) = .empty,
     fields: std.ArrayList(StructFieldDecl),
 
     pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
         try print_indent(writer, indent);
-        try writer.print("struct {s} {{\n", .{self.name});
+        try writer.print("struct {s}", .{self.name});
+        if (self.type_params.items.len > 0) {
+            try writer.print("<", .{});
+            for (self.type_params.items, 0..) |type_param, index| {
+                try writer.print("{s}", .{type_param});
+                if (index < self.type_params.items.len - 1) {
+                    try writer.print(", ", .{});
+                }
+            }
+            try writer.print(">", .{});
+        }
+        try writer.print(" {{\n", .{});
         for (self.fields.items) |field| {
             try print_indent(writer, indent + 1);
             try writer.print("{s}: ", .{field.name});
@@ -222,6 +268,7 @@ pub const StructDecl = struct {
 
 pub const FnSignature = struct {
     name: []const u8,
+    type_params: std.ArrayList([]const u8) = .empty,
     args: std.ArrayList(Arg),
     return_type: ?TypeExpr,
     location: SourceLocation = .empty,
@@ -235,7 +282,18 @@ pub const FnDecl = struct {
 
     pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
         try print_indent(writer, indent);
-        try writer.print("fn {s}(", .{self.signature.name});
+        try writer.print("fn {s}", .{self.signature.name});
+        if (self.signature.type_params.items.len > 0) {
+            try writer.print("<", .{});
+            for (self.signature.type_params.items, 0..) |type_param, index| {
+                try writer.print("{s}", .{type_param});
+                if (index < self.signature.type_params.items.len - 1) {
+                    try writer.print(", ", .{});
+                }
+            }
+            try writer.print(">", .{});
+        }
+        try writer.print("(", .{});
         for (self.signature.args.items, 0..) |arg, index| {
             try writer.print("{s}: ", .{arg.name});
             try arg.type_.print(writer);
@@ -289,6 +347,7 @@ pub const ExprKind = union(enum) {
     index_access: IndexAccessExpr,
     slice_expr: SliceExpr,
     cast: CastExpr,
+    size_of: SizeOfExpr,
     address_of: AddressOfExpr,
     deref: DerefExpr,
 };
@@ -362,11 +421,17 @@ pub const Expr = struct {
         };
     }
 
-    pub fn create_fn_call(name: []const u8, args: std.ArrayList(Expr), location: SourceLocation) Expr {
+    pub fn create_fn_call(
+        name: []const u8,
+        type_args: std.ArrayList(TypeExpr),
+        args: std.ArrayList(Expr),
+        location: SourceLocation,
+    ) Expr {
         return .{
             .location = location,
             .kind = .{ .fn_call = .{
                 .name = name,
+                .type_args = type_args,
                 .args = args,
             } },
         };
@@ -384,6 +449,7 @@ pub const Expr = struct {
 
     pub fn create_struct_init(
         type_name: []const u8,
+        type_args: std.ArrayList(TypeExpr),
         fields: std.ArrayList(StructFieldInit),
         location: SourceLocation,
     ) Expr {
@@ -391,6 +457,7 @@ pub const Expr = struct {
             .location = location,
             .kind = .{ .struct_init = .{
                 .type_name = type_name,
+                .type_args = type_args,
                 .fields = fields,
             } },
         };
@@ -446,6 +513,15 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_size_of(target_type: TypeExpr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .size_of = .{
+                .target_type = target_type,
+            } },
+        };
+    }
+
     pub fn create_address_of(operand: *Expr, location: SourceLocation) Expr {
         return .{
             .location = location,
@@ -482,6 +558,7 @@ pub const Expr = struct {
             .index_access => |index_access| try index_access.print(writer),
             .slice_expr => |slice_expr| try slice_expr.print(writer),
             .cast => |cast_expr| try cast_expr.print(writer),
+            .size_of => |size_of_expr| try size_of_expr.print(writer),
             .address_of => |address_of| try address_of.print(writer),
             .deref => |deref| try deref.print(writer),
         }
@@ -590,10 +667,22 @@ pub const StructInitExpr = struct {
     const Self = @This();
 
     type_name: []const u8,
+    type_args: std.ArrayList(TypeExpr) = .empty,
     fields: std.ArrayList(StructFieldInit),
 
     pub fn print(self: Self, writer: *Writer) Writer.Error!void {
-        try writer.print("@{s}{{ ", .{self.type_name});
+        try writer.print("@{s}", .{self.type_name});
+        if (self.type_args.items.len > 0) {
+            try writer.print("<", .{});
+            for (self.type_args.items, 0..) |type_arg, index| {
+                try type_arg.print(writer);
+                if (index < self.type_args.items.len - 1) {
+                    try writer.print(", ", .{});
+                }
+            }
+            try writer.print(">", .{});
+        }
+        try writer.print("{{ ", .{});
         for (self.fields.items, 0..) |field, index| {
             try writer.print(".{s} = ", .{field.name});
             try field.value.print(writer);
@@ -681,14 +770,38 @@ pub const CastExpr = struct {
     }
 };
 
+pub const SizeOfExpr = struct {
+    const Self = @This();
+
+    target_type: TypeExpr,
+
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("@size_of(", .{});
+        try self.target_type.print(writer);
+        try writer.print(")", .{});
+    }
+};
+
 pub const FnCallExpr = struct {
     const Self = @This();
 
     name: []const u8,
+    type_args: std.ArrayList(TypeExpr) = .empty,
     args: std.ArrayList(Expr),
 
     pub fn print(self: Self, writer: *Writer) Writer.Error!void {
-        try writer.print("{s}(", .{self.name});
+        try writer.print("{s}", .{self.name});
+        if (self.type_args.items.len > 0) {
+            try writer.print("<", .{});
+            for (self.type_args.items, 0..) |type_arg, index| {
+                try type_arg.print(writer);
+                if (index < self.type_args.items.len - 1) {
+                    try writer.print(", ", .{});
+                }
+            }
+            try writer.print(">", .{});
+        }
+        try writer.print("(", .{});
         for (self.args.items, 0..) |arg, index| {
             try arg.print(writer);
             if (index < self.args.items.len - 1) {
@@ -964,16 +1077,20 @@ test "ast print formats literals, var_decl, if/elseif/else, and return" {
     const alloc = arena.allocator();
 
     const source =
-        \\fn check(x: i32) i32 {
+        \\struct Box<T> {
+        \\    value: T,
+        \\}
+        \\fn check<T>(x: T) i32 {
         \\    var uninit: [4]u8;
         \\    var flag: bool = true;
-        \\    var big: i64 = x as i64;
-        \\    if x < 0 {
-        \\        return -x;
-        \\    } elseif x == 0 {
+        \\    var size: u64 = @size_of(Box<T>);
+        \\    var big: i64 = size as i64;
+        \\    if big < 0 {
+        \\        return -1;
+        \\    } elseif big == 0 {
         \\        return 0;
         \\    } else {
-        \\        return x;
+        \\        return 1;
         \\    }
         \\}
     ;
@@ -985,9 +1102,12 @@ test "ast print formats literals, var_decl, if/elseif/else, and return" {
     try ast.print(&output.writer);
     const printed = output.toArrayList().items;
 
+    try std.testing.expect(std.mem.indexOf(u8, printed, "struct Box<T>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "fn check<T>(x: T) i32") != null);
     try std.testing.expect(std.mem.indexOf(u8, printed, "var uninit: [4]u8;") != null);
     try std.testing.expect(std.mem.indexOf(u8, printed, "var flag: bool = true;") != null);
-    try std.testing.expect(std.mem.indexOf(u8, printed, "var big: i64 = (x as i64);") != null);
-    try std.testing.expect(std.mem.indexOf(u8, printed, "elseif (x == 0)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, printed, "return (-x);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "var size: u64 = @size_of(Box<T>);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "var big: i64 = (size as i64);") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "elseif (big == 0)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "return (-1);") != null);
 }

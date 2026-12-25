@@ -63,6 +63,97 @@ fn parse_import_decl(l: *Lexer) ProgramDecl {
     return ProgramDecl.create_import(import_path, location);
 }
 
+fn parse_type_params(l: *Lexer, alloc: Allocator) error{OutOfMemory}!std.ArrayList([]const u8) {
+    var type_params: std.ArrayList([]const u8) = .empty;
+    if (l.token != .lt) {
+        return type_params;
+    }
+    l.eat(.lt);
+    while (true) {
+        l.expect(.id);
+        const param_name = l.name.as_str(l.content);
+        l.eat(.id);
+        try type_params.append(alloc, param_name);
+
+        if (l.token == .comma) {
+            l.eat(.comma);
+        } else {
+            break;
+        }
+    }
+    l.eat(.gt);
+    return type_params;
+}
+
+fn parse_type_args(l: *Lexer, alloc: Allocator) error{OutOfMemory}!std.ArrayList(TypeExpr) {
+    var type_args: std.ArrayList(TypeExpr) = .empty;
+    l.eat(.lt);
+    while (true) {
+        const type_arg = try parse_type(l, alloc);
+        try type_args.append(alloc, type_arg);
+
+        if (l.token == .comma) {
+            l.eat(.comma);
+        } else {
+            break;
+        }
+    }
+    l.eat(.gt);
+    return type_args;
+}
+
+fn skip_type_expr(probe: *Lexer) bool {
+    if (probe.token == .prod) {
+        probe.nexti();
+        return skip_type_expr(probe);
+    }
+    if (probe.token == .obracket) {
+        probe.nexti();
+        if (probe.token == .cbracket) {
+            probe.nexti();
+            return skip_type_expr(probe);
+        }
+        if (probe.token != .int) return false;
+        probe.nexti();
+        if (probe.token != .cbracket) return false;
+        probe.nexti();
+        return skip_type_expr(probe);
+    }
+    if (probe.token != .id) return false;
+    probe.nexti();
+    if (probe.token == .lt) {
+        probe.nexti();
+        while (true) {
+            if (!skip_type_expr(probe)) return false;
+            if (probe.token == .comma) {
+                probe.nexti();
+            } else {
+                break;
+            }
+        }
+        if (probe.token != .gt) return false;
+        probe.nexti();
+    }
+    return true;
+}
+
+fn looks_like_generic_call(lexer_at_lt: Lexer) bool {
+    var probe = lexer_at_lt;
+    if (probe.token != .lt) return false;
+    probe.nexti();
+    while (true) {
+        if (!skip_type_expr(&probe)) return false;
+        if (probe.token == .comma) {
+            probe.nexti();
+        } else {
+            break;
+        }
+    }
+    if (probe.token != .gt) return false;
+    probe.nexti();
+    return probe.token == .oparen;
+}
+
 fn parse_type(l: *Lexer, alloc: Allocator) error{OutOfMemory}!TypeExpr {
     if (l.token == .prod) {
         const location = make_location(l, l.previous_cursor);
@@ -100,6 +191,10 @@ fn parse_type(l: *Lexer, alloc: Allocator) error{OutOfMemory}!TypeExpr {
     const name = l.name.as_str(l.content);
     const location = make_location(l, l.previous_cursor);
     l.eat(.id);
+    if (l.token == .lt) {
+        const type_args = try parse_type_args(l, alloc);
+        return TypeExpr.create_generic(name, type_args, location);
+    }
     return TypeExpr.create_named(name, location);
 }
 
@@ -110,6 +205,8 @@ fn parse_struct_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     const name = l.name.as_str(l.content);
     const location = make_location(l, l.previous_cursor);
     l.eat(.id);
+
+    const type_params = try parse_type_params(l, alloc);
 
     l.eat(.obrace);
     var fields: std.ArrayList(StructFieldDecl) = .empty;
@@ -136,7 +233,7 @@ fn parse_struct_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     }
     l.eat(.cbrace);
 
-    return ProgramDecl.create_struct(name, fields, location);
+    return ProgramDecl.create_struct(name, type_params, fields, location);
 }
 
 fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
@@ -148,6 +245,8 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     const location = make_location(l, l.previous_cursor);
     var args: std.ArrayList(Arg) = .empty;
     l.eat(.id);
+
+    const type_params = try parse_type_params(l, alloc);
 
     l.eat(.oparen);
     while (l.token != .cparen) {
@@ -178,7 +277,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
                     panic("void return type must not be mentioned", .{});
                 }
             },
-            .array, .slice, .pointer => {},
+            .array, .slice, .pointer, .generic_instance => {},
         }
         return_type = parsed_return_type;
     }
@@ -186,7 +285,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     // parse fn body
     const body = try parse_block_stmt(l, alloc);
 
-    return ProgramDecl.create_fn(name, args, body, return_type, location);
+    return ProgramDecl.create_fn(name, type_params, args, body, return_type, location);
 }
 
 fn parse_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
@@ -503,7 +602,7 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         return inner_expr;
     } else if (l.token == .id) {
         const next_l = l.nextl();
-        if (next_l.token == .oparen) {
+        if (next_l.token == .oparen or (next_l.token == .lt and looks_like_generic_call(next_l))) {
             return parse_fn_call_expr(l, alloc);
         }
         const name = l.name.as_str(l.content);
@@ -516,6 +615,9 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
             const builtin_name = after_at.name.as_str(l.content);
             if (std.mem.eql(u8, builtin_name, "slice")) {
                 return parse_slice_expr(l, alloc);
+            }
+            if (std.mem.eql(u8, builtin_name, "size_of")) {
+                return parse_size_of_expr(l, alloc);
             }
         }
         return parse_struct_init_expr(l, alloc);
@@ -567,12 +669,26 @@ fn parse_slice_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     return Expr.create_slice_expr(object_expr, start_expr, end_expr, location);
 }
 
+fn parse_size_of_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    const location = make_location(l, l.previous_cursor);
+    l.eat(.at);
+    l.eat(.id);
+    l.eat(.oparen);
+    const target_type = try parse_type(l, alloc);
+    l.eat(.cparen);
+    return Expr.create_size_of(target_type, location);
+}
+
 fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     l.eat(.at);
     l.expect(.id);
     const type_name = l.name.as_str(l.content);
     const location = make_location(l, l.previous_cursor);
     l.eat(.id);
+    var type_args: std.ArrayList(TypeExpr) = .empty;
+    if (l.token == .lt) {
+        type_args = try parse_type_args(l, alloc);
+    }
     l.eat(.obrace);
 
     var fields: std.ArrayList(StructFieldInit) = .empty;
@@ -600,7 +716,7 @@ fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     }
     l.eat(.cbrace);
 
-    return Expr.create_struct_init(type_name, fields, location);
+    return Expr.create_struct_init(type_name, type_args, fields, location);
 }
 
 fn parse_array_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
@@ -664,6 +780,10 @@ fn parse_fn_call_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     const fn_name = l.name.as_str(l.content);
     const location = make_location(l, l.previous_cursor);
     l.eat(.id);
+    var type_args: std.ArrayList(TypeExpr) = .empty;
+    if (l.token == .lt) {
+        type_args = try parse_type_args(l, alloc);
+    }
     l.eat(.oparen);
     var args: std.ArrayList(Expr) = .empty;
 
@@ -679,5 +799,5 @@ fn parse_fn_call_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     }
     l.eat(.cparen);
 
-    return Expr.create_fn_call(fn_name, args, location);
+    return Expr.create_fn_call(fn_name, type_args, args, location);
 }

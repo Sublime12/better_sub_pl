@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
     parse_args(args, &options);
     const file_path = options.file_path.?;
 
-    const ast = load_program(alloc, io, file_path) catch |err| {
+    var ast = load_program(alloc, io, file_path) catch |err| {
         switch (err) {
             LoaderErr.ImportFileNotFound => std.debug.print("import file not found\n", .{}),
             LoaderErr.ImportReadFailed => std.debug.print("failed to read imported file\n", .{}),
@@ -93,6 +93,8 @@ pub fn main(init: std.process.Init) !void {
                 SemaErr.AssignToImmutable => std.debug.print("cannot assign to immutable variable\n", .{}),
                 SemaErr.ArgumentCountMismatch => std.debug.print("argument count mismatch\n", .{}),
                 SemaErr.DuplicateFunction => std.debug.print("duplicate function\n", .{}),
+                SemaErr.TypeArgCountMismatch => std.debug.print("generic type argument count mismatch\n", .{}),
+                SemaErr.TypeInferenceFailed => std.debug.print("failed to infer generic type argument\n", .{}),
                 SemaErr.OutOfMemory => return SemaErr.OutOfMemory,
             }
             std.process.exit(1);

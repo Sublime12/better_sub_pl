@@ -105,6 +105,33 @@ var p: Point = @Point{ .x = 1, .y = 2 };
 p.x = 10;
 ```
 
+### Generics & `@size_of`
+Structs and functions can be parameterized with `<T, ...>` and are monomorphized at compile time:
+
+```sub
+struct Node<T> {
+    element: T,
+    next: *Node<T>,
+}
+
+fn swap<T>(a: *T, b: *T) {
+    var tmp: T = a.*;
+    a.* = b.*;
+    b.* = tmp;
+}
+
+var a: i32 = 1;
+var b: i32 = 2;
+swap(&a, &b);                 // type inference
+swap<i32>(&a, &b);            // explicit type argument
+var n: Node<i32> = @Node<i32>{ .element = 10, .next = &n };
+var bytes: u64 = @size_of(Node<i32>); // 16
+```
+
+- Generic structs are instantiated with `@StructName<Type, ...>{ ... }` and support self-referential pointer fields (`*Node<T>`).
+- Generic functions support both explicit type arguments (`fn_name<T>(...)`) and argument-based type inference (`fn_name(...)`).
+- `@size_of(Type)` evaluates at compile time to the byte size of `Type` as `u64` (including generic type parameters like `@size_of(T)`).
+
 ### Fixed-Size Arrays (`[N]T`)
 Fixed-size arrays support array literals, string-literal initialization for `[N]u8`, static and dynamic indexing, and a read-only `.len` (`u64`) property:
 

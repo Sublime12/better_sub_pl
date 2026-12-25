@@ -38,7 +38,7 @@ pub const Lexer = struct {
     content: []const u8,
     token: TokenKind,
     tokenType: TokenType,
-    integer_value: ?i64,
+    integer_value: ?i128,
     float_value: ?f32,
     bool_value: ?bool,
     previous_cursor: Cursor,
@@ -414,7 +414,7 @@ pub const Lexer = struct {
                     l.set_token(.float);
                     return true;
                 }
-                const number = std.fmt.parseInt(i64, l.name.as_str(l.content), 10) catch {
+                const number = std.fmt.parseInt(i128, l.name.as_str(l.content), 10) catch {
                     panic("Expected number, found: {s}", .{l.name.as_str(l.content)});
                 };
                 l.integer_value = number;
@@ -1217,7 +1217,7 @@ test "lex ampersand, deref, and 64-bit integer literals" {
     try expectEqual(.prod, l.token);
 
     l.nexti();
-    try expectEqual(@as(?i64, 5000000000), l.integer_value);
+    try expectEqual(@as(?i128, 5000000000), l.integer_value);
     try expectEqual(.int, l.token);
 
     l.nexti();
@@ -1249,12 +1249,12 @@ test "lex slice type and @slice expression" {
     l.nexti();
     try expectEqual(.comma, l.token);
     l.nexti();
-    try expectEqual(@as(?i64, 0), l.integer_value);
+    try expectEqual(@as(?i128, 0), l.integer_value);
     try expectEqual(.int, l.token);
     l.nexti();
     try expectEqual(.comma, l.token);
     l.nexti();
-    try expectEqual(@as(?i64, 5), l.integer_value);
+    try expectEqual(@as(?i128, 5), l.integer_value);
     try expectEqual(.int, l.token);
     l.nexti();
     try expectEqual(.cparen, l.token);
@@ -1272,12 +1272,12 @@ test "lex // comments, division, and #syscall tokens" {
     var l = Lexer.init(source_code, "test.zig");
 
     l.nexti();
-    try expectEqual(@as(?i64, 10), l.integer_value);
+    try expectEqual(@as(?i128, 10), l.integer_value);
     try expectEqual(.int, l.token);
     l.nexti();
     try expectEqual(.div, l.token);
     l.nexti();
-    try expectEqual(@as(?i64, 2), l.integer_value);
+    try expectEqual(@as(?i128, 2), l.integer_value);
     try expectEqual(.int, l.token);
 
     l.nexti();
@@ -1289,7 +1289,7 @@ test "lex // comments, division, and #syscall tokens" {
     l.nexti();
     try expectEqual(.oparen, l.token);
     l.nexti();
-    try expectEqual(@as(?i64, 1), l.integer_value);
+    try expectEqual(@as(?i128, 1), l.integer_value);
     try expectEqual(.int, l.token);
     l.nexti();
     try expectEqual(.comma, l.token);
@@ -1346,6 +1346,22 @@ test "lex import statement" {
 
     l.nexti();
     try expectEqual(.semicolon, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex u64 max and i64 min magnitude literals" {
+    const source_code = "18446744073709551615 9223372036854775808";
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectEqual(@as(?i128, 18446744073709551615), l.integer_value);
+    try expectEqual(.int, l.token);
+
+    l.nexti();
+    try expectEqual(@as(?i128, 9223372036854775808), l.integer_value);
+    try expectEqual(.int, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

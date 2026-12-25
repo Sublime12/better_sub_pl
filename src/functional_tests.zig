@@ -163,6 +163,32 @@ const test_cases = [_]TestCase{
         .expected_stderr = "invalid cast\n",
         .expected_exit_code = 1,
     },
+    .{
+        .name = "standard integer primitives i8, u8, i16, u16, i32, u32, i64, u64",
+        .file_path = "examples/integer_primitives.sub",
+        .expected_stdout = "ABCDEFGHIJ",
+    },
+    .{
+        .name = "runtime @cast check fails on i16 underflow to i8",
+        .file_path = "examples/cast_overflow_i8.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime @cast check fails on u32 overflow to u16",
+        .file_path = "examples/cast_overflow_u16.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime @cast check fails on u32 overflow to i32",
+        .file_path = "examples/cast_u32_to_i32_overflow.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
 };
 
 pub fn main(init: std.process.Init) !void {

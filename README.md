@@ -26,13 +26,13 @@ import "lib/math.sub";  // user file (resolved relative to the importing file)
 - `args() [][]u8` — reads `/proc/self/cmdline` and returns all CLI arguments as a slice of `[]u8` slices (each slice is also NUL-terminated at `arg.ptr[arg.len]`).
 
 ### Primitive Types & Strict Typing
-- `u8` (1-byte unsigned integer)
-- `i32` (4-byte signed integer)
-- `i64` (8-byte signed integer)
-- `u64` (8-byte unsigned integer)
+- `i8`, `u8` (1-byte signed / unsigned integers)
+- `i16`, `u16` (2-byte signed / unsigned integers)
+- `i32`, `u32` (4-byte signed / unsigned integers)
+- `i64`, `u64` (8-byte signed / unsigned integers)
 - `bool` (1-byte boolean, literals `true` / `false`)
 
-Implicit integer conversions between typed expressions are forbidden. Untyped integer literals (such as `0`, `65`, `5000000000`) adapt to the expected or peer integer type when their value fits in range; otherwise use `@cast(DestType, expr)`.
+Implicit integer conversions between typed expressions are forbidden. Untyped integer literals (such as `0`, `65`, `5000000000`, `18446744073709551615`) adapt to the expected or peer integer type when their value fits in range; otherwise use `@cast(DestType, expr)`.
 
 ### Safe Explicit Casts (`@cast`)
 ```sub
@@ -41,8 +41,8 @@ var b: u8 = @cast(u8, a);
 var index: u64 = @cast(u64, a);
 ```
 
-- `@cast(DestType, value)` converts between integer types (`u8`, `i32`, `i64`, `u64`) with runtime range checking, or between pointer types (`*T` -> `*U`) with runtime alignment checking.
-- If the runtime value cannot be represented in `DestType` (e.g. negative value cast to `u64`/`u8`, overflow, or misaligned pointer), the program prints `invalid cast` to `stderr` and exits with code `1`.
+- `@cast(DestType, value)` converts between any integer types (`i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`) with runtime range checking, or between pointer types (`*T` -> `*U`) with runtime alignment checking.
+- If the runtime value cannot be represented in `DestType` (e.g. negative value cast to an unsigned type, overflow/underflow, or misaligned pointer), the program prints `invalid cast` to `stderr` and exits with code `1`.
 
 ### Variables and Reassignment
 ```sub

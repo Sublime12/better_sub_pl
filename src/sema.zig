@@ -28,6 +28,10 @@ pub const U8_TYPE_ID: TypeId = 1;
 pub const BOOL_TYPE_ID: TypeId = 2;
 pub const I64_TYPE_ID: TypeId = 3;
 pub const U64_TYPE_ID: TypeId = 4;
+pub const I8_TYPE_ID: TypeId = 5;
+pub const U16_TYPE_ID: TypeId = 6;
+pub const I16_TYPE_ID: TypeId = 7;
+pub const U32_TYPE_ID: TypeId = 8;
 
 pub const SyscallType = enum {
     i32,
@@ -828,12 +832,34 @@ fn validate_value_for_type(
     }
 }
 
-fn is_integer_type(type_id: ?TypeId) bool {
+pub fn is_signed_integer_type(type_id: ?TypeId) bool {
     const resolved_type_id = type_id orelse return false;
-    return resolved_type_id == I32_TYPE_ID or
-        resolved_type_id == U8_TYPE_ID or
-        resolved_type_id == I64_TYPE_ID or
+    return resolved_type_id == I8_TYPE_ID or
+        resolved_type_id == I16_TYPE_ID or
+        resolved_type_id == I32_TYPE_ID or
+        resolved_type_id == I64_TYPE_ID;
+}
+
+pub fn is_unsigned_integer_type(type_id: ?TypeId) bool {
+    const resolved_type_id = type_id orelse return false;
+    return resolved_type_id == U8_TYPE_ID or
+        resolved_type_id == U16_TYPE_ID or
+        resolved_type_id == U32_TYPE_ID or
         resolved_type_id == U64_TYPE_ID;
+}
+
+pub fn is_integer_type(type_id: ?TypeId) bool {
+    return is_signed_integer_type(type_id) or is_unsigned_integer_type(type_id);
+}
+
+pub fn integer_bit_width(type_id: TypeId) u8 {
+    return switch (type_id) {
+        I8_TYPE_ID, U8_TYPE_ID => 8,
+        I16_TYPE_ID, U16_TYPE_ID => 16,
+        I32_TYPE_ID, U32_TYPE_ID => 32,
+        I64_TYPE_ID, U64_TYPE_ID => 64,
+        else => std.debug.panic("integer_bit_width called on non-integer type id {}", .{type_id}),
+    };
 }
 
 pub fn is_untyped_int(expr: Expr) bool {
@@ -848,12 +874,16 @@ pub fn is_untyped_int(expr: Expr) bool {
     };
 }
 
-fn fits_in_integer_type(value: i64, type_id: TypeId) bool {
+fn fits_in_integer_type(value: i128, type_id: TypeId) bool {
     return switch (type_id) {
+        I8_TYPE_ID => value >= std.math.minInt(i8) and value <= std.math.maxInt(i8),
         U8_TYPE_ID => value >= 0 and value <= std.math.maxInt(u8),
+        I16_TYPE_ID => value >= std.math.minInt(i16) and value <= std.math.maxInt(i16),
+        U16_TYPE_ID => value >= 0 and value <= std.math.maxInt(u16),
         I32_TYPE_ID => value >= std.math.minInt(i32) and value <= std.math.maxInt(i32),
-        I64_TYPE_ID => true,
-        U64_TYPE_ID => value >= 0,
+        U32_TYPE_ID => value >= 0 and value <= std.math.maxInt(u32),
+        I64_TYPE_ID => value >= std.math.minInt(i64) and value <= std.math.maxInt(i64),
+        U64_TYPE_ID => value >= 0 and value <= std.math.maxInt(u64),
         else => false,
     };
 }
@@ -870,6 +900,7 @@ fn resolve_strict_integer_pair(
     const right_untyped = is_untyped_int(right_expr);
 
     if (left_untyped and right_untyped) {
+        if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
         if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
         return I32_TYPE_ID;
     }
@@ -1036,7 +1067,7 @@ fn is_lvalue_mutable(
     };
 }
 
-fn try_eval_constant_int(expr: Expr) ?i64 {
+fn try_eval_constant_int(expr: Expr) ?i128 {
     return switch (expr.as) {
         .arith => |arith| arith.int_value,
         .unary => |unary| if (unary.operator == .negate) blk: {
@@ -1047,11 +1078,11 @@ fn try_eval_constant_int(expr: Expr) ?i64 {
             const left = try_eval_constant_int(binary.left.*) orelse break :blk null;
             const right = try_eval_constant_int(binary.right.*) orelse break :blk null;
             break :blk switch (binary.operator) {
-                .add => std.math.add(i64, left, right) catch null,
-                .subtract => std.math.sub(i64, left, right) catch null,
-                .multiply => std.math.mul(i64, left, right) catch null,
-                .divide => if (right == 0) null else std.math.divTrunc(i64, left, right) catch null,
-                .modulo => if (right == 0) null else std.math.rem(i64, left, right) catch null,
+                .add => std.math.add(i128, left, right) catch null,
+                .subtract => std.math.sub(i128, left, right) catch null,
+                .multiply => std.math.mul(i128, left, right) catch null,
+                .divide => if (right == 0) null else std.math.divTrunc(i128, left, right) catch null,
+                .modulo => if (right == 0) null else std.math.rem(i128, left, right) catch null,
                 else => null,
             };
         },
@@ -1154,6 +1185,9 @@ fn sema_expr(
             return var_info.type_id;
         },
         .arith => |arith| {
+            if (arith.int_value > std.math.maxInt(i64)) {
+                return U64_TYPE_ID;
+            }
             if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32)) {
                 return I64_TYPE_ID;
             }
@@ -1172,9 +1206,9 @@ fn sema_expr(
                         }
                         return I32_TYPE_ID;
                     }
-                    if (operand_type_id != I32_TYPE_ID and operand_type_id != I64_TYPE_ID) {
+                    if (!is_signed_integer_type(operand_type_id)) {
                         print_error_line(
-                            "unary '-' requires a signed integer operand (i32 or i64)",
+                            "unary '-' requires a signed integer operand (i8, i16, i32, or i64)",
                             .{},
                             expr.file_path,
                             expr.file_content,
@@ -1439,7 +1473,7 @@ fn sema_expr(
                 .array => |array_type| {
                     if (is_untyped_int(index_access.index.*)) {
                         if (try_eval_constant_int(index_access.index.*)) |constant_index| {
-                            if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
+                            if (constant_index < 0 or constant_index >= array_type.length) {
                                 print_error_line(
                                     "array index {} out of bounds for length {}",
                                     .{ constant_index, array_type.length },
@@ -1558,7 +1592,7 @@ fn sema_expr(
                     }
 
                     if (maybe_end) |constant_end| {
-                        if (@as(usize, @intCast(constant_end)) > array_type.length) {
+                        if (constant_end > array_type.length) {
                             print_error_line(
                                 "slice end index {} out of bounds for length {}",
                                 .{ constant_end, array_type.length },
@@ -1705,6 +1739,30 @@ fn register_common_types(alloc: Allocator, types: *std.ArrayList(Type)) !void {
         .size = 8,
         .alignment = 8,
         .kind = .{ .primitive = .u64 },
+    });
+    try types.append(alloc, .{
+        .name = "i8",
+        .size = 1,
+        .alignment = 1,
+        .kind = .{ .primitive = .i8 },
+    });
+    try types.append(alloc, .{
+        .name = "u16",
+        .size = 2,
+        .alignment = 2,
+        .kind = .{ .primitive = .u16 },
+    });
+    try types.append(alloc, .{
+        .name = "i16",
+        .size = 2,
+        .alignment = 2,
+        .kind = .{ .primitive = .i16 },
+    });
+    try types.append(alloc, .{
+        .name = "u32",
+        .size = 4,
+        .alignment = 4,
+        .kind = .{ .primitive = .u32 },
     });
 }
 
@@ -2832,5 +2890,92 @@ test "sema linux syscalls validation" {
         \\fn main() {
         \\    if #exit(0) {}
         \\}
+    ));
+}
+
+test "sema standard integer primitives (i8, u8, i16, u16, i32, u32, i64, u64)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const result = try test_run_sema(alloc,
+        \\struct Packed {
+        \\    a: i8,
+        \\    b: u16,
+        \\    c: i16,
+        \\    d: u32,
+        \\    e: u64,
+        \\}
+        \\fn main() {
+        \\    var a: i8 = -128;
+        \\    var b: u8 = 255;
+        \\    var c: i16 = -32768;
+        \\    var d: u16 = 65535;
+        \\    var e: i32 = -2147483648;
+        \\    var f: u32 = 4294967295;
+        \\    var g: i64 = -9223372036854775808;
+        \\    var h: u64 = 18446744073709551615;
+        \\    var neg_a: i8 = -a;
+        \\    var neg_c: i16 = -c;
+        \\    var cast1: u16 = @cast(u16, b);
+        \\    var cast2: i32 = @cast(i32, neg_c);
+        \\    var cast3: u64 = @cast(u64, f);
+        \\    if neg_a == a and cast1 == 255 and cast2 > 0 and cast3 == 4294967295 and g < 0 and h > 0 and e < 0 and d == 65535 {
+        \\        #exit(0);
+        \\    }
+        \\}
+    );
+
+    const packed_id = result.lookup_type_by_name("Packed").?;
+    const packed_type = result.get_type(packed_id);
+    // a: 0 (size 1, align 1), b: 2 (size 2, align 2), c: 4 (size 2, align 2), d: 8 (size 4, align 4), e: 16 (size 8, align 8) -> total 24
+    try std.testing.expectEqual(@as(usize, 8), packed_type.alignment);
+    try std.testing.expectEqual(@as(usize, 24), packed_type.size);
+    try std.testing.expectEqual(@as(usize, 0), packed_type.kind.struct_.get_field("a").?.offset);
+    try std.testing.expectEqual(@as(usize, 2), packed_type.kind.struct_.get_field("b").?.offset);
+    try std.testing.expectEqual(@as(usize, 4), packed_type.kind.struct_.get_field("c").?.offset);
+    try std.testing.expectEqual(@as(usize, 8), packed_type.kind.struct_.get_field("d").?.offset);
+    try std.testing.expectEqual(@as(usize, 16), packed_type.kind.struct_.get_field("e").?.offset);
+
+    // Out-of-range integer literals rejected for each width
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var x: i8 = 128; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var x: i8 = -129; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var x: u16 = 65536; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var x: u16 = -1; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var x: i16 = 32768; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var x: u32 = 4294967296; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var x: u32 = -1; }
+    ));
+
+    // Strict typing rejects implicit conversions between new integer types
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: u16 = 1; var b: u32 = a; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: i8 = 1; var b: i16 = a; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: u32 = 1; var b: i32 = a; }
+    ));
+
+    // Unary negate rejected on unsigned u16 / u32
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: u16 = 1; var b: u16 = -a; }
+    ));
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() { var a: u32 = 1; var b: u32 = -a; }
     ));
 }

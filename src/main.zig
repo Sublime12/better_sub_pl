@@ -83,6 +83,7 @@ pub fn main(init: std.process.Init) !void {
                 SemaErr.NotAStruct => std.debug.print("not a struct\n", .{}),
                 SemaErr.NotAnArray => std.debug.print("not an array\n", .{}),
                 SemaErr.NotAPointer => std.debug.print("not a pointer\n", .{}),
+                SemaErr.InvalidSlice => std.debug.print("invalid slice\n", .{}),
                 SemaErr.ArrayLengthMismatch => std.debug.print("array length mismatch\n", .{}),
                 SemaErr.IndexOutOfBounds => std.debug.print("index out of bounds\n", .{}),
                 SemaErr.RecursiveStruct => std.debug.print("recursive struct\n", .{}),

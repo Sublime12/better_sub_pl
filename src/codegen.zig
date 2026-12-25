@@ -22,6 +22,7 @@ const FnCallExpr = ast_pkg.FnCallExpr;
 const IfStmt = ast_pkg.IfStmt;
 const WhileStmt = ast_pkg.WhileStmt;
 const ReturnStmt = ast_pkg.ReturnStmt;
+const SliceExpr = ast_pkg.SliceExpr;
 const SemaResult = sema_pkg.SemaResult;
 
 const I32_TYPE_ID = sema_pkg.I32_TYPE_ID;
@@ -41,11 +42,24 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !voi
         \\.intel_syntax noprefix
         \\.global _start
         \\
+        \\.section .rodata
+        \\.L_bounds_err_msg:
+        \\  .ascii "index out of bounds\n"
+        \\
         \\.text
         \\_start:
         \\  call main
         \\  mov eax, 60
         \\  xor edi, edi
+        \\  syscall
+        \\__bounds_check_fail:
+        \\  mov eax, 1
+        \\  mov edi, 2
+        \\  lea rsi, [rip + .L_bounds_err_msg]
+        \\  mov edx, 20
+        \\  syscall
+        \\  mov eax, 60
+        \\  mov edi, 1
         \\  syscall
         \\put_char:
         \\  push rbp
@@ -208,17 +222,51 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
         .field_access => |field_access| {
             const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
             const base_type = sema_result.get_type(base_type_id);
-            const field = base_type.kind.struct_.get_field(field_access.field) orelse
-                panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
-            return field.type_id;
+            return switch (base_type.kind) {
+                .struct_ => |struct_type| {
+                    const field = struct_type.get_field(field_access.field) orelse
+                        panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
+                    return field.type_id;
+                },
+                .slice => |slice_type| {
+                    if (std.mem.eql(u8, field_access.field, "ptr")) {
+                        return sema_result.lookup_pointer_type(slice_type.element_type_id) orelse
+                            panic("slice pointer type not found in codegen", .{});
+                    }
+                    if (std.mem.eql(u8, field_access.field, "len")) {
+                        return U64_TYPE_ID;
+                    }
+                    panic("property {s} not found on slice {s}", .{ field_access.field, base_type.name });
+                },
+                .array => {
+                    if (std.mem.eql(u8, field_access.field, "len")) {
+                        return U64_TYPE_ID;
+                    }
+                    panic("property {s} not found on array {s}", .{ field_access.field, base_type.name });
+                },
+                else => panic("field_access on unsupported type {s}", .{base_type.name}),
+            };
         },
         .index_access => |index_access| {
             const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
             const base_type = sema_result.get_type(base_type_id);
             return switch (base_type.kind) {
                 .array => |array_type| array_type.element_type_id,
+                .slice => |slice_type| slice_type.element_type_id,
                 .pointer => |pointer_type| pointer_type.pointee_type_id,
-                else => panic("index_access on non-array/non-pointer type {s}", .{base_type.name}),
+                else => panic("index_access on non-array/non-slice/non-pointer type {s}", .{base_type.name}),
+            };
+        },
+        .slice_expr => |slice_expr| {
+            const base_type_id = resolve_expr_type_id(slice_expr.object.*, var_types, sema_result);
+            const base_type = sema_result.get_type(base_type_id);
+            return switch (base_type.kind) {
+                .array => |array_type| sema_result.lookup_slice_type(array_type.element_type_id) orelse
+                    panic("slice type not found in codegen", .{}),
+                .slice => base_type_id,
+                .pointer => |pointer_type| sema_result.lookup_slice_type(pointer_type.pointee_type_id) orelse
+                    panic("slice type not found in codegen", .{}),
+                else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
         .address_of => |address_of| {
@@ -274,17 +322,51 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
         .field_access => |field_access| {
             const base_type_id = resolve_context_expr_type_id(context, field_access.object.*);
             const base_type = context.sema_result.get_type(base_type_id);
-            const field = base_type.kind.struct_.get_field(field_access.field) orelse
-                panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
-            return field.type_id;
+            return switch (base_type.kind) {
+                .struct_ => |struct_type| {
+                    const field = struct_type.get_field(field_access.field) orelse
+                        panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
+                    return field.type_id;
+                },
+                .slice => |slice_type| {
+                    if (std.mem.eql(u8, field_access.field, "ptr")) {
+                        return context.sema_result.lookup_pointer_type(slice_type.element_type_id) orelse
+                            panic("slice pointer type not found in codegen", .{});
+                    }
+                    if (std.mem.eql(u8, field_access.field, "len")) {
+                        return U64_TYPE_ID;
+                    }
+                    panic("property {s} not found on slice {s}", .{ field_access.field, base_type.name });
+                },
+                .array => {
+                    if (std.mem.eql(u8, field_access.field, "len")) {
+                        return U64_TYPE_ID;
+                    }
+                    panic("property {s} not found on array {s}", .{ field_access.field, base_type.name });
+                },
+                else => panic("field_access on unsupported type {s}", .{base_type.name}),
+            };
         },
         .index_access => |index_access| {
             const base_type_id = resolve_context_expr_type_id(context, index_access.object.*);
             const base_type = context.sema_result.get_type(base_type_id);
             return switch (base_type.kind) {
                 .array => |array_type| array_type.element_type_id,
+                .slice => |slice_type| slice_type.element_type_id,
                 .pointer => |pointer_type| pointer_type.pointee_type_id,
-                else => panic("index_access on non-array/non-pointer type {s}", .{base_type.name}),
+                else => panic("index_access on non-array/non-slice/non-pointer type {s}", .{base_type.name}),
+            };
+        },
+        .slice_expr => |slice_expr| {
+            const base_type_id = resolve_context_expr_type_id(context, slice_expr.object.*);
+            const base_type = context.sema_result.get_type(base_type_id);
+            return switch (base_type.kind) {
+                .array => |array_type| context.sema_result.lookup_slice_type(array_type.element_type_id) orelse
+                    panic("slice type not found in codegen", .{}),
+                .slice => base_type_id,
+                .pointer => |pointer_type| context.sema_result.lookup_slice_type(pointer_type.pointee_type_id) orelse
+                    panic("slice type not found in codegen", .{}),
+                else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
         .address_of => |address_of| {
@@ -304,11 +386,16 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
 fn is_lvalue_expr(expr: Expr, var_types: []const VarType, sema_result: SemaResult) bool {
     return switch (expr.as) {
         .var_, .deref => true,
-        .field_access => |field_access| is_lvalue_expr(field_access.object.*, var_types, sema_result),
+        .field_access => |field_access| {
+            if (!is_lvalue_expr(field_access.object.*, var_types, sema_result)) return false;
+            const object_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
+            return sema_result.get_type(object_type_id).kind == .struct_;
+        },
         .index_access => |index_access| {
             if (is_lvalue_expr(index_access.object.*, var_types, sema_result)) return true;
             const object_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
-            return sema_result.get_type(object_type_id).kind == .pointer;
+            const kind = sema_result.get_type(object_type_id).kind;
+            return kind == .pointer or kind == .slice;
         },
         else => false,
     };
@@ -317,11 +404,16 @@ fn is_lvalue_expr(expr: Expr, var_types: []const VarType, sema_result: SemaResul
 fn is_context_lvalue_expr(context: *const CodegenContext, expr: Expr) bool {
     return switch (expr.as) {
         .var_, .deref => true,
-        .field_access => |field_access| is_context_lvalue_expr(context, field_access.object.*),
+        .field_access => |field_access| {
+            if (!is_context_lvalue_expr(context, field_access.object.*)) return false;
+            const object_type_id = resolve_context_expr_type_id(context, field_access.object.*);
+            return context.sema_result.get_type(object_type_id).kind == .struct_;
+        },
         .index_access => |index_access| {
             if (is_context_lvalue_expr(context, index_access.object.*)) return true;
             const object_type_id = resolve_context_expr_type_id(context, index_access.object.*);
-            return context.sema_result.get_type(object_type_id).kind == .pointer;
+            const kind = context.sema_result.get_type(object_type_id).kind;
+            return kind == .pointer or kind == .slice;
         },
         else => false,
     };
@@ -335,6 +427,63 @@ fn can_pass_directly_by_const_ref(
 ) bool {
     if (!is_lvalue_expr(expr, var_types, sema_result)) return false;
     return resolve_expr_type_id(expr, var_types, sema_result) == parameter_type_id;
+}
+
+fn calculate_slice_expr_stack_size(
+    slice_expr: SliceExpr,
+    var_types: []const VarType,
+    sema_result: SemaResult,
+    start_offset: usize,
+) usize {
+    var current = start_offset;
+    const base_type_id = resolve_expr_type_id(slice_expr.object.*, var_types, sema_result);
+    const base_type = sema_result.get_type(base_type_id);
+    switch (base_type.kind) {
+        .array => {
+            if (is_lvalue_expr(slice_expr.object.*, var_types, sema_result)) {
+                current = calculate_lvalue_address_stack_size(slice_expr.object.*, var_types, sema_result, current);
+            } else {
+                current = std.mem.alignForward(usize, current + base_type.size, base_type.alignment);
+                current = calculate_store_expr_stack_size(
+                    slice_expr.object.*,
+                    base_type_id,
+                    var_types,
+                    sema_result,
+                    current,
+                );
+            }
+        },
+        .slice => {
+            current = calculate_slice_value_stack_size(slice_expr.object.*, var_types, sema_result, current);
+        },
+        .pointer => {
+            current = calculate_rax_expr_stack_size(slice_expr.object.*, var_types, sema_result, current);
+        },
+        else => {},
+    }
+    current = calculate_rax_expr_stack_size(slice_expr.start.*, var_types, sema_result, current);
+    current = calculate_rax_expr_stack_size(slice_expr.end.*, var_types, sema_result, current);
+    return current;
+}
+
+fn calculate_slice_value_stack_size(
+    expr: Expr,
+    var_types: []const VarType,
+    sema_result: SemaResult,
+    start_offset: usize,
+) usize {
+    if (is_lvalue_expr(expr, var_types, sema_result)) {
+        return calculate_lvalue_address_stack_size(expr, var_types, sema_result, start_offset);
+    }
+    return switch (expr.as) {
+        .slice_expr => |slice_expr| calculate_slice_expr_stack_size(slice_expr, var_types, sema_result, start_offset),
+        .fn_call => |fn_call| {
+            var current = std.mem.alignForward(usize, start_offset + 16, 8);
+            current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
+            return current;
+        },
+        else => start_offset,
+    };
 }
 
 fn calculate_lvalue_address_stack_size(
@@ -354,13 +503,23 @@ fn calculate_lvalue_address_stack_size(
         },
         .index_access => |index_access| {
             const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
-            if (sema_result.get_type(base_type_id).kind == .pointer) {
-                current = calculate_rax_expr_stack_size(index_access.object.*, var_types, sema_result, current);
-            } else {
-                current = calculate_lvalue_address_stack_size(index_access.object.*, var_types, sema_result, current);
-            }
-            if (index_access.index.as != .arith) {
-                current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+            switch (sema_result.get_type(base_type_id).kind) {
+                .pointer => {
+                    current = calculate_rax_expr_stack_size(index_access.object.*, var_types, sema_result, current);
+                    if (index_access.index.as != .arith) {
+                        current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+                    }
+                },
+                .slice => {
+                    current = calculate_slice_value_stack_size(index_access.object.*, var_types, sema_result, current);
+                    current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+                },
+                else => {
+                    current = calculate_lvalue_address_stack_size(index_access.object.*, var_types, sema_result, current);
+                    if (index_access.index.as != .arith) {
+                        current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+                    }
+                },
             }
         },
         else => {},
@@ -418,8 +577,21 @@ fn calculate_rax_expr_stack_size(
 ) usize {
     var current = start_offset;
     switch (expr.as) {
-        .arith, .bool_, .str, .struct_init, .array_init => {},
-        .var_, .field_access, .index_access, .deref => {
+        .arith, .bool_, .str, .struct_init, .array_init, .slice_expr => {},
+        .field_access => |field_access| {
+            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
+            switch (sema_result.get_type(base_type_id).kind) {
+                .struct_ => {
+                    current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
+                },
+                .slice => {
+                    current = calculate_slice_value_stack_size(field_access.object.*, var_types, sema_result, current);
+                },
+                .array => {},
+                else => {},
+            }
+        },
+        .var_, .index_access, .deref => {
             current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
         },
         .address_of => |address_of| {
@@ -457,7 +629,12 @@ fn calculate_store_expr_stack_size(
     var current = start_offset;
     const destination_type = sema_result.get_type(destination_type_id);
     switch (expr.as) {
-        .arith, .bool_, .str => {},
+        .arith, .bool_ => {},
+        .str => |string_bytes| {
+            if (destination_type.kind == .slice and string_bytes.len > 0) {
+                current = std.mem.alignForward(usize, current + string_bytes.len, 1);
+            }
+        },
         .struct_init => |struct_init| {
             const struct_type = destination_type.kind.struct_;
             for (struct_init.fields.items) |field_init| {
@@ -473,18 +650,54 @@ fn calculate_store_expr_stack_size(
             }
         },
         .array_init => |array_init| {
-            const array_type = destination_type.kind.array;
-            for (array_init.elements.items) |element| {
-                current = calculate_store_expr_stack_size(
-                    element,
-                    array_type.element_type_id,
-                    var_types,
-                    sema_result,
-                    current,
-                );
+            switch (destination_type.kind) {
+                .array => |array_type| {
+                    for (array_init.elements.items) |element| {
+                        current = calculate_store_expr_stack_size(
+                            element,
+                            array_type.element_type_id,
+                            var_types,
+                            sema_result,
+                            current,
+                        );
+                    }
+                },
+                .slice => |slice_type| {
+                    const element_type = sema_result.get_type(slice_type.element_type_id);
+                    const total_size = element_type.size * array_init.elements.items.len;
+                    if (total_size > 0) {
+                        current = std.mem.alignForward(usize, current + total_size, element_type.alignment);
+                    }
+                    for (array_init.elements.items) |element| {
+                        current = calculate_store_expr_stack_size(
+                            element,
+                            slice_type.element_type_id,
+                            var_types,
+                            sema_result,
+                            current,
+                        );
+                    }
+                },
+                else => {},
             }
         },
-        .var_, .field_access, .index_access, .deref => {
+        .slice_expr => |slice_expr| {
+            current = calculate_slice_expr_stack_size(slice_expr, var_types, sema_result, current);
+        },
+        .field_access => |field_access| {
+            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
+            switch (sema_result.get_type(base_type_id).kind) {
+                .struct_ => {
+                    current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
+                },
+                .slice => {
+                    current = calculate_slice_value_stack_size(field_access.object.*, var_types, sema_result, current);
+                },
+                .array => {},
+                else => {},
+            }
+        },
+        .var_, .index_access, .deref => {
             current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
         },
         .address_of => |address_of| {
@@ -501,7 +714,11 @@ fn calculate_store_expr_stack_size(
                     panic("return type not found in codegen", .{})
             else
                 panic("void function called in store expression", .{});
+            const callee_return_type = sema_result.get_type(callee_return_type_id);
             if (callee_return_type_id == destination_type_id) {
+                current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
+            } else if (destination_type.kind == .slice and callee_return_type.kind == .array) {
+                current = std.mem.alignForward(usize, current + callee_return_type.size, callee_return_type.alignment);
                 current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
             } else {
                 current = calculate_rax_expr_stack_size(expr, var_types, sema_result, current);
@@ -600,6 +817,9 @@ fn calculate_block_stack_size(
                 switch (no_assign.rvalue.as) {
                     .fn_call => |fn_call| {
                         current = calculate_fn_call_args_stack_size(fn_call, var_types.items, sema_result, current);
+                    },
+                    .slice_expr => |slice_expr| {
+                        current = calculate_slice_expr_stack_size(slice_expr, var_types.items, sema_result, current);
                     },
                     .unary, .binary, .address_of, .deref => {
                         current = calculate_rax_expr_stack_size(no_assign.rvalue, var_types.items, sema_result, current);
@@ -746,6 +966,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
             .no_assign => |no_assign| {
                 switch (no_assign.rvalue.as) {
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, null),
+                    .slice_expr => |slice_expr| try gen_slice_expr_to_rax_rdx(context, w, slice_expr),
                     .unary, .binary, .address_of, .deref => try gen_expr_to_rax(context, w, no_assign.rvalue),
                     .arith, .bool_, .str, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
@@ -808,6 +1029,33 @@ fn fits_signed_i32(value: i64) bool {
     return value >= std.math.minInt(i32) and value <= std.math.maxInt(i32);
 }
 
+fn gen_store_slice_header_at(w: *Writer, destination: StackLocation, length: usize) void {
+    print(w, "  mov qword ptr ", .{});
+    destination.at_byte_offset(0).write_operand(w);
+    print(w, ", rax\n", .{});
+    if (length <= std.math.maxInt(i32)) {
+        print(w, "  mov qword ptr ", .{});
+        destination.at_byte_offset(8).write_operand(w);
+        print(w, ", {}\n", .{length});
+    } else {
+        print(w, "  mov rdx, {}\n", .{length});
+        print(w, "  mov qword ptr ", .{});
+        destination.at_byte_offset(8).write_operand(w);
+        print(w, ", rdx\n", .{});
+    }
+}
+
+fn gen_store_slice_header_to_saved(w: *Writer, destination_offset: usize, length: usize) void {
+    print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+    print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
+    if (length <= std.math.maxInt(i32)) {
+        print(w, "  mov qword ptr [rcx + {}], {}\n", .{ destination_offset + 8, length });
+    } else {
+        print(w, "  mov rdx, {}\n", .{length});
+        print(w, "  mov qword ptr [rcx + {}], rdx\n", .{destination_offset + 8});
+    }
+}
+
 fn gen_store_expr_at(
     context: *CodegenContext,
     w: *Writer,
@@ -851,26 +1099,80 @@ fn gen_store_expr_at(
             }
         },
         .array_init => |array_init| {
-            const array_type = destination_type.kind.array;
-            const element_type = context.sema_result.get_type(array_type.element_type_id);
-            for (array_init.elements.items, 0..) |element, index| {
-                try gen_store_expr_at(
-                    context,
-                    w,
-                    destination.at_byte_offset(index * element_type.size),
-                    array_type.element_type_id,
-                    element,
-                );
+            switch (destination_type.kind) {
+                .array => |array_type| {
+                    const element_type = context.sema_result.get_type(array_type.element_type_id);
+                    for (array_init.elements.items, 0..) |element, index| {
+                        try gen_store_expr_at(
+                            context,
+                            w,
+                            destination.at_byte_offset(index * element_type.size),
+                            array_type.element_type_id,
+                            element,
+                        );
+                    }
+                },
+                .slice => |slice_type| {
+                    const element_type = context.sema_result.get_type(slice_type.element_type_id);
+                    const total_size = element_type.size * array_init.elements.items.len;
+                    const temp_offset = if (total_size > 0)
+                        std.mem.alignForward(usize, context.current_offset + total_size, element_type.alignment)
+                    else
+                        context.current_offset;
+                    context.current_offset = temp_offset;
+                    const temp_location = StackLocation.rbp_minus(temp_offset);
+                    for (array_init.elements.items, 0..) |element, index| {
+                        try gen_store_expr_at(
+                            context,
+                            w,
+                            temp_location.at_byte_offset(index * element_type.size),
+                            slice_type.element_type_id,
+                            element,
+                        );
+                    }
+                    print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+                    gen_store_slice_header_at(w, destination, array_init.elements.items.len);
+                },
+                else => panic("array_init stored into non-array/non-slice type {s}", .{destination_type.name}),
             }
         },
         .str => |string_bytes| {
-            assert(destination_type.kind == .array);
-            for (string_bytes, 0..) |byte_value, index| {
-                const byte_slot = destination.at_byte_offset(index);
-                print(w, "  mov byte ptr ", .{});
-                byte_slot.write_operand(w);
-                print(w, ", {}\n", .{byte_value});
+            switch (destination_type.kind) {
+                .array => {
+                    for (string_bytes, 0..) |byte_value, index| {
+                        const byte_slot = destination.at_byte_offset(index);
+                        print(w, "  mov byte ptr ", .{});
+                        byte_slot.write_operand(w);
+                        print(w, ", {}\n", .{byte_value});
+                    }
+                },
+                .slice => {
+                    const temp_offset = if (string_bytes.len > 0)
+                        std.mem.alignForward(usize, context.current_offset + string_bytes.len, 1)
+                    else
+                        context.current_offset;
+                    context.current_offset = temp_offset;
+                    const temp_location = StackLocation.rbp_minus(temp_offset);
+                    for (string_bytes, 0..) |byte_value, index| {
+                        const byte_slot = temp_location.at_byte_offset(index);
+                        print(w, "  mov byte ptr ", .{});
+                        byte_slot.write_operand(w);
+                        print(w, ", {}\n", .{byte_value});
+                    }
+                    print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+                    gen_store_slice_header_at(w, destination, string_bytes.len);
+                },
+                else => panic("str stored into unsupported type {s}", .{destination_type.name}),
             }
+        },
+        .slice_expr => |slice_expr| {
+            try gen_slice_expr_to_rax_rdx(context, w, slice_expr);
+            print(w, "  mov qword ptr ", .{});
+            destination.at_byte_offset(0).write_operand(w);
+            print(w, ", rax\n", .{});
+            print(w, "  mov qword ptr ", .{});
+            destination.at_byte_offset(8).write_operand(w);
+            print(w, ", rdx\n", .{});
         },
         .var_, .field_access, .index_access, .deref => {
             switch (destination_type.kind) {
@@ -885,6 +1187,35 @@ fn gen_store_expr_at(
                     } else {
                         _ = try gen_lvalue_address_to_rcx(context, w, expr);
                         gen_copy_from_rcx(w, destination, destination_type.size);
+                    }
+                },
+                .slice => {
+                    const source_type_id = resolve_context_expr_type_id(context, expr);
+                    const source_type = context.sema_result.get_type(source_type_id);
+                    switch (source_type.kind) {
+                        .slice => {
+                            if (try_resolve_static_lvalue(context, expr)) |source| {
+                                gen_copy_bytes(
+                                    w,
+                                    StackLocation.rbp_minus(source.rbp_offset),
+                                    destination,
+                                    destination_type.size,
+                                );
+                            } else {
+                                _ = try gen_lvalue_address_to_rcx(context, w, expr);
+                                gen_copy_from_rcx(w, destination, destination_type.size);
+                            }
+                        },
+                        .array => |array_type| {
+                            if (try_resolve_static_lvalue(context, expr)) |source| {
+                                print(w, "  lea rax, [rbp - {}]\n", .{source.rbp_offset});
+                            } else {
+                                _ = try gen_lvalue_address_to_rcx(context, w, expr);
+                                print(w, "  mov rax, rcx\n", .{});
+                            }
+                            gen_store_slice_header_at(w, destination, array_type.length);
+                        },
+                        else => panic("cannot store {s} into slice {s}", .{ source_type.name, destination_type.name }),
                     }
                 },
                 .primitive, .pointer => {
@@ -903,8 +1234,24 @@ fn gen_store_expr_at(
                     panic("return type not found in codegen", .{})
             else
                 panic("void function called in store expression", .{});
+            const callee_return_type = context.sema_result.get_type(callee_return_type_id);
             if (callee_return_type_id == destination_type_id) {
                 try gen_fn_call_expr(context, w, fn_call, .{ .stack_location = destination });
+            } else if (destination_type.kind == .slice and callee_return_type.kind == .array) {
+                const temp_offset = std.mem.alignForward(
+                    usize,
+                    context.current_offset + callee_return_type.size,
+                    callee_return_type.alignment,
+                );
+                context.current_offset = temp_offset;
+                try gen_fn_call_expr(
+                    context,
+                    w,
+                    fn_call,
+                    .{ .stack_location = StackLocation.rbp_minus(temp_offset) },
+                );
+                print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+                gen_store_slice_header_at(w, destination, callee_return_type.kind.array.length);
             } else {
                 try gen_expr_to_rax(context, w, expr);
                 print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
@@ -981,27 +1328,78 @@ fn gen_store_expr_to_saved_address(
             }
         },
         .array_init => |array_init| {
-            const array_type = destination_type.kind.array;
-            const element_type = context.sema_result.get_type(array_type.element_type_id);
-            for (array_init.elements.items, 0..) |element, index| {
-                try gen_store_expr_to_saved_address(
-                    context,
-                    w,
-                    destination_offset + index * element_type.size,
-                    array_type.element_type_id,
-                    element,
-                );
+            switch (destination_type.kind) {
+                .array => |array_type| {
+                    const element_type = context.sema_result.get_type(array_type.element_type_id);
+                    for (array_init.elements.items, 0..) |element, index| {
+                        try gen_store_expr_to_saved_address(
+                            context,
+                            w,
+                            destination_offset + index * element_type.size,
+                            array_type.element_type_id,
+                            element,
+                        );
+                    }
+                },
+                .slice => |slice_type| {
+                    const element_type = context.sema_result.get_type(slice_type.element_type_id);
+                    const total_size = element_type.size * array_init.elements.items.len;
+                    const temp_offset = if (total_size > 0)
+                        std.mem.alignForward(usize, context.current_offset + total_size, element_type.alignment)
+                    else
+                        context.current_offset;
+                    context.current_offset = temp_offset;
+                    const temp_location = StackLocation.rbp_minus(temp_offset);
+                    for (array_init.elements.items, 0..) |element, index| {
+                        try gen_store_expr_at(
+                            context,
+                            w,
+                            temp_location.at_byte_offset(index * element_type.size),
+                            slice_type.element_type_id,
+                            element,
+                        );
+                    }
+                    print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+                    gen_store_slice_header_to_saved(w, destination_offset, array_init.elements.items.len);
+                },
+                else => panic("array_init stored into non-array/non-slice type {s}", .{destination_type.name}),
             }
         },
         .str => |string_bytes| {
-            assert(destination_type.kind == .array);
-            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
-            for (string_bytes, 0..) |byte_value, index| {
-                print(w, "  mov byte ptr [rcx + {}], {}\n", .{
-                    destination_offset + index,
-                    byte_value,
-                });
+            switch (destination_type.kind) {
+                .array => {
+                    print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                    for (string_bytes, 0..) |byte_value, index| {
+                        print(w, "  mov byte ptr [rcx + {}], {}\n", .{
+                            destination_offset + index,
+                            byte_value,
+                        });
+                    }
+                },
+                .slice => {
+                    const temp_offset = if (string_bytes.len > 0)
+                        std.mem.alignForward(usize, context.current_offset + string_bytes.len, 1)
+                    else
+                        context.current_offset;
+                    context.current_offset = temp_offset;
+                    const temp_location = StackLocation.rbp_minus(temp_offset);
+                    for (string_bytes, 0..) |byte_value, index| {
+                        const byte_slot = temp_location.at_byte_offset(index);
+                        print(w, "  mov byte ptr ", .{});
+                        byte_slot.write_operand(w);
+                        print(w, ", {}\n", .{byte_value});
+                    }
+                    print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+                    gen_store_slice_header_to_saved(w, destination_offset, string_bytes.len);
+                },
+                else => panic("str stored into unsupported type {s}", .{destination_type.name}),
             }
+        },
+        .slice_expr => |slice_expr| {
+            try gen_slice_expr_to_rax_rdx(context, w, slice_expr);
+            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+            print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
+            print(w, "  mov qword ptr [rcx + {}], rdx\n", .{destination_offset + 8});
         },
         .var_, .field_access, .index_access, .deref => {
             switch (destination_type.kind) {
@@ -1018,6 +1416,37 @@ fn gen_store_expr_to_saved_address(
                         _ = try gen_lvalue_address_to_rcx(context, w, expr);
                         print(w, "  mov rdx, qword ptr [rsp]\n", .{});
                         gen_copy_rcx_to_rdx(w, destination_offset, destination_type.size);
+                    }
+                },
+                .slice => {
+                    const source_type_id = resolve_context_expr_type_id(context, expr);
+                    const source_type = context.sema_result.get_type(source_type_id);
+                    switch (source_type.kind) {
+                        .slice => {
+                            if (try_resolve_static_lvalue(context, expr)) |source| {
+                                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                                gen_copy_to_rcx(
+                                    w,
+                                    StackLocation.rbp_minus(source.rbp_offset),
+                                    destination_offset,
+                                    destination_type.size,
+                                );
+                            } else {
+                                _ = try gen_lvalue_address_to_rcx(context, w, expr);
+                                print(w, "  mov rdx, qword ptr [rsp]\n", .{});
+                                gen_copy_rcx_to_rdx(w, destination_offset, destination_type.size);
+                            }
+                        },
+                        .array => |array_type| {
+                            if (try_resolve_static_lvalue(context, expr)) |source| {
+                                print(w, "  lea rax, [rbp - {}]\n", .{source.rbp_offset});
+                            } else {
+                                _ = try gen_lvalue_address_to_rcx(context, w, expr);
+                                print(w, "  mov rax, rcx\n", .{});
+                            }
+                            gen_store_slice_header_to_saved(w, destination_offset, array_type.length);
+                        },
+                        else => panic("cannot store {s} into slice {s}", .{ source_type.name, destination_type.name }),
                     }
                 },
                 .primitive, .pointer => {
@@ -1039,8 +1468,24 @@ fn gen_store_expr_to_saved_address(
                     panic("return type not found in codegen", .{})
             else
                 panic("void function called in store expression", .{});
+            const callee_return_type = context.sema_result.get_type(callee_return_type_id);
             if (callee_return_type_id == destination_type_id) {
                 try gen_fn_call_expr(context, w, fn_call, .{ .saved_pointer = destination_offset });
+            } else if (destination_type.kind == .slice and callee_return_type.kind == .array) {
+                const temp_offset = std.mem.alignForward(
+                    usize,
+                    context.current_offset + callee_return_type.size,
+                    callee_return_type.alignment,
+                );
+                context.current_offset = temp_offset;
+                try gen_fn_call_expr(
+                    context,
+                    w,
+                    fn_call,
+                    .{ .stack_location = StackLocation.rbp_minus(temp_offset) },
+                );
+                print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+                gen_store_slice_header_to_saved(w, destination_offset, callee_return_type.kind.array.length);
             } else {
                 try gen_expr_to_rax(context, w, expr);
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
@@ -1184,7 +1629,12 @@ fn try_resolve_static_lvalue(context: *const CodegenContext, expr: Expr) ?LValue
         .field_access => |field_access| {
             const base = try_resolve_static_lvalue(context, field_access.object.*) orelse return null;
             const base_type = context.sema_result.get_type(base.type_id);
-            const field = base_type.kind.struct_.get_field(field_access.field) orelse
+            const struct_type = switch (base_type.kind) {
+                .struct_ => |struct_info| struct_info,
+                .slice, .array => return null,
+                else => panic("field_access on non-struct type {s}", .{base_type.name}),
+            };
+            const field = struct_type.get_field(field_access.field) orelse
                 panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
             return .{
                 .rbp_offset = base.rbp_offset - field.offset,
@@ -1197,8 +1647,8 @@ fn try_resolve_static_lvalue(context: *const CodegenContext, expr: Expr) ?LValue
             const base_type = context.sema_result.get_type(base.type_id);
             const array_type = switch (base_type.kind) {
                 .array => |array_info| array_info,
-                .pointer => return null,
-                else => panic("index_access on non-array/non-pointer type {s}", .{base_type.name}),
+                .slice, .pointer => return null,
+                else => panic("index_access on non-array/non-slice/non-pointer type {s}", .{base_type.name}),
             };
             const element_type = context.sema_result.get_type(array_type.element_type_id);
             const constant_index: usize = @intCast(index_access.index.as.arith.int_value);
@@ -1242,42 +1692,193 @@ fn gen_lvalue_address_to_rcx(context: *CodegenContext, w: *Writer, expr: Expr) e
         .index_access => |index_access| {
             const object_type_id = resolve_context_expr_type_id(context, index_access.object.*);
             const object_type = context.sema_result.get_type(object_type_id);
-            const element_type_id: TypeId = switch (object_type.kind) {
-                .array => |array_type| blk: {
+            switch (object_type.kind) {
+                .array => |array_type| {
                     _ = try gen_lvalue_address_to_rcx(context, w, index_access.object.*);
-                    break :blk array_type.element_type_id;
+                    const element_type = context.sema_result.get_type(array_type.element_type_id);
+
+                    if (index_access.index.as == .arith) {
+                        const constant_index: usize = @intCast(index_access.index.as.arith.int_value);
+                        const byte_offset = constant_index * element_type.size;
+                        if (byte_offset > 0) {
+                            print(w, "  add rcx, {}\n", .{byte_offset});
+                        }
+                    } else {
+                        print(w, "  sub rsp, 16\n", .{});
+                        print(w, "  mov qword ptr [rsp], rcx\n", .{});
+                        try gen_expr_to_rax(context, w, index_access.index.*);
+                        if (array_type.length <= std.math.maxInt(i32)) {
+                            print(w, "  cmp rax, {}\n", .{array_type.length});
+                        } else {
+                            print(w, "  mov rdx, {}\n", .{array_type.length});
+                            print(w, "  cmp rax, rdx\n", .{});
+                        }
+                        print(w, "  jae __bounds_check_fail\n", .{});
+                        if (element_type.size != 1) {
+                            print(w, "  imul rax, rax, {}\n", .{element_type.size});
+                        }
+                        print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                        print(w, "  add rsp, 16\n", .{});
+                        print(w, "  add rcx, rax\n", .{});
+                    }
+                    return array_type.element_type_id;
                 },
-                .pointer => |pointer_type| blk: {
+                .slice => |slice_type| {
+                    const element_type = context.sema_result.get_type(slice_type.element_type_id);
+                    try gen_slice_to_rax_rdx(context, w, index_access.object.*);
+                    print(w, "  sub rsp, 16\n", .{});
+                    print(w, "  mov qword ptr [rsp], rax\n", .{});
+                    print(w, "  mov qword ptr [rsp + 8], rdx\n", .{});
+                    try gen_expr_to_rax(context, w, index_access.index.*);
+                    print(w, "  cmp rax, qword ptr [rsp + 8]\n", .{});
+                    print(w, "  jae __bounds_check_fail\n", .{});
+                    if (element_type.size != 1) {
+                        print(w, "  imul rax, rax, {}\n", .{element_type.size});
+                    }
+                    print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                    print(w, "  add rsp, 16\n", .{});
+                    print(w, "  add rcx, rax\n", .{});
+                    return slice_type.element_type_id;
+                },
+                .pointer => |pointer_type| {
+                    const element_type = context.sema_result.get_type(pointer_type.pointee_type_id);
                     try gen_expr_to_rax(context, w, index_access.object.*);
                     print(w, "  mov rcx, rax\n", .{});
-                    break :blk pointer_type.pointee_type_id;
+
+                    if (index_access.index.as == .arith) {
+                        const constant_index: usize = @intCast(index_access.index.as.arith.int_value);
+                        const byte_offset = constant_index * element_type.size;
+                        if (byte_offset > 0) {
+                            print(w, "  add rcx, {}\n", .{byte_offset});
+                        }
+                    } else {
+                        print(w, "  sub rsp, 16\n", .{});
+                        print(w, "  mov qword ptr [rsp], rcx\n", .{});
+                        try gen_expr_to_rax(context, w, index_access.index.*);
+                        if (element_type.size != 1) {
+                            print(w, "  imul rax, rax, {}\n", .{element_type.size});
+                        }
+                        print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                        print(w, "  add rsp, 16\n", .{});
+                        print(w, "  add rcx, rax\n", .{});
+                    }
+                    return pointer_type.pointee_type_id;
                 },
-                else => panic("index_access on non-array/non-pointer type {s}", .{object_type.name}),
-            };
-            const element_type = context.sema_result.get_type(element_type_id);
-
-            if (index_access.index.as == .arith) {
-                const constant_index: usize = @intCast(index_access.index.as.arith.int_value);
-                const byte_offset = constant_index * element_type.size;
-                if (byte_offset > 0) {
-                    print(w, "  add rcx, {}\n", .{byte_offset});
-                }
-            } else {
-                print(w, "  sub rsp, 16\n", .{});
-                print(w, "  mov qword ptr [rsp], rcx\n", .{});
-                try gen_expr_to_rax(context, w, index_access.index.*);
-                if (element_type.size != 1) {
-                    print(w, "  imul rax, rax, {}\n", .{element_type.size});
-                }
-                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
-                print(w, "  add rsp, 16\n", .{});
-                print(w, "  add rcx, rax\n", .{});
+                else => panic("index_access on non-array/non-slice/non-pointer type {s}", .{object_type.name}),
             }
-
-            return element_type_id;
         },
         else => panic("gen_lvalue_address_to_rcx not implemented for {}", .{std.meta.activeTag(expr.as)}),
     }
+}
+
+fn gen_slice_to_rax_rdx(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOfMemory}!void {
+    if (try_resolve_static_lvalue(context, expr)) |location| {
+        print(w, "  mov rax, qword ptr [rbp - {}]\n", .{location.rbp_offset});
+        print(w, "  mov rdx, qword ptr [rbp - {}]\n", .{location.rbp_offset - 8});
+        return;
+    }
+    if (is_context_lvalue_expr(context, expr)) {
+        _ = try gen_lvalue_address_to_rcx(context, w, expr);
+        print(w, "  mov rax, qword ptr [rcx + 0]\n", .{});
+        print(w, "  mov rdx, qword ptr [rcx + 8]\n", .{});
+        return;
+    }
+    switch (expr.as) {
+        .slice_expr => |slice_expr| {
+            try gen_slice_expr_to_rax_rdx(context, w, slice_expr);
+        },
+        .fn_call => |fn_call| {
+            const temporary_offset = std.mem.alignForward(usize, context.current_offset + 16, 8);
+            context.current_offset = temporary_offset;
+            try gen_fn_call_expr(
+                context,
+                w,
+                fn_call,
+                .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
+            );
+            print(w, "  mov rax, qword ptr [rbp - {}]\n", .{temporary_offset});
+            print(w, "  mov rdx, qword ptr [rbp - {}]\n", .{temporary_offset - 8});
+        },
+        else => panic("gen_slice_to_rax_rdx not implemented for {}", .{std.meta.activeTag(expr.as)}),
+    }
+}
+
+fn gen_slice_expr_to_rax_rdx(context: *CodegenContext, w: *Writer, slice_expr: SliceExpr) error{OutOfMemory}!void {
+    const object_type_id = resolve_context_expr_type_id(context, slice_expr.object.*);
+    const object_type = context.sema_result.get_type(object_type_id);
+
+    var element_size: usize = 1;
+    var has_upper_bound: bool = false;
+
+    switch (object_type.kind) {
+        .array => |array_type| {
+            element_size = context.sema_result.get_type(array_type.element_type_id).size;
+            has_upper_bound = true;
+            if (is_context_lvalue_expr(context, slice_expr.object.*)) {
+                _ = try gen_lvalue_address_to_rcx(context, w, slice_expr.object.*);
+                print(w, "  mov rax, rcx\n", .{});
+            } else {
+                const temp_offset = std.mem.alignForward(
+                    usize,
+                    context.current_offset + object_type.size,
+                    object_type.alignment,
+                );
+                context.current_offset = temp_offset;
+                try gen_store_expr_at(
+                    context,
+                    w,
+                    StackLocation.rbp_minus(temp_offset),
+                    object_type_id,
+                    slice_expr.object.*,
+                );
+                print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
+            }
+            print(w, "  mov rdx, {}\n", .{array_type.length});
+        },
+        .slice => |slice_type| {
+            element_size = context.sema_result.get_type(slice_type.element_type_id).size;
+            has_upper_bound = true;
+            try gen_slice_to_rax_rdx(context, w, slice_expr.object.*);
+        },
+        .pointer => |pointer_type| {
+            element_size = context.sema_result.get_type(pointer_type.pointee_type_id).size;
+            has_upper_bound = false;
+            try gen_expr_to_rax(context, w, slice_expr.object.*);
+        },
+        else => panic("gen_slice_expr_to_rax_rdx on unsupported type {s}", .{object_type.name}),
+    }
+
+    // Scratch layout: [rsp + 0] = base_ptr, [rsp + 8] = base_len, [rsp + 16] = start
+    print(w, "  sub rsp, 32\n", .{});
+    print(w, "  mov qword ptr [rsp + 0], rax\n", .{});
+    if (has_upper_bound) {
+        print(w, "  mov qword ptr [rsp + 8], rdx\n", .{});
+    }
+
+    try gen_expr_to_rax(context, w, slice_expr.start.*);
+    print(w, "  mov qword ptr [rsp + 16], rax\n", .{});
+
+    try gen_expr_to_rax(context, w, slice_expr.end.*);
+    print(w, "  mov rdx, rax\n", .{});
+    print(w, "  mov rax, qword ptr [rsp + 16]\n", .{});
+
+    if (has_upper_bound) {
+        print(w, "  mov rcx, qword ptr [rsp + 8]\n", .{});
+        print(w, "  cmp rdx, rcx\n", .{});
+        print(w, "  ja __bounds_check_fail\n", .{});
+    } else {
+        print(w, "  test rdx, rdx\n", .{});
+        print(w, "  js __bounds_check_fail\n", .{});
+    }
+    print(w, "  cmp rax, rdx\n", .{});
+    print(w, "  ja __bounds_check_fail\n", .{});
+
+    print(w, "  sub rdx, rax\n", .{});
+    if (element_size != 1) {
+        print(w, "  imul rax, rax, {}\n", .{element_size});
+    }
+    print(w, "  add rax, qword ptr [rsp + 0]\n", .{});
+    print(w, "  add rsp, 32\n", .{});
 }
 
 fn gen_if_stmt(context: *CodegenContext, w: *Writer, if_stmt: IfStmt) error{OutOfMemory}!void {
@@ -1373,7 +1974,33 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
             const value: u8 = if (bool_expr.value) 1 else 0;
             print(w, "  mov rax, {}\n", .{value});
         },
-        .var_, .field_access, .index_access, .deref => {
+        .field_access => |field_access| {
+            const base_type_id = resolve_context_expr_type_id(context, field_access.object.*);
+            const base_type = context.sema_result.get_type(base_type_id);
+            switch (base_type.kind) {
+                .slice => {
+                    try gen_slice_to_rax_rdx(context, w, field_access.object.*);
+                    if (std.mem.eql(u8, field_access.field, "len")) {
+                        print(w, "  mov rax, rdx\n", .{});
+                    }
+                },
+                .array => |array_type| {
+                    print(w, "  mov rax, {}\n", .{array_type.length});
+                },
+                .struct_ => {
+                    if (try_resolve_static_lvalue(context, expr)) |location| {
+                        const type_info = context.sema_result.get_type(location.type_id);
+                        gen_load_size_from_rbp_to_rax(w, location.rbp_offset, type_info.size);
+                    } else {
+                        const type_id = try gen_lvalue_address_to_rcx(context, w, expr);
+                        const type_info = context.sema_result.get_type(type_id);
+                        gen_load_size_from_rcx_to_rax(w, type_info.size);
+                    }
+                },
+                else => panic("field_access on unsupported type {s}", .{base_type.name}),
+            }
+        },
+        .var_, .index_access, .deref => {
             if (try_resolve_static_lvalue(context, expr)) |location| {
                 const type_info = context.sema_result.get_type(location.type_id);
                 gen_load_size_from_rbp_to_rax(w, location.rbp_offset, type_info.size);
@@ -1417,7 +2044,7 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         .binary => |binary| {
             try gen_binary_expr_to_rax(context, w, binary);
         },
-        .str, .struct_init, .array_init => panic("gen_expr_to_rax not implemented for {}", .{std.meta.activeTag(expr.as)}),
+        .str, .struct_init, .array_init, .slice_expr => panic("gen_expr_to_rax not implemented for {}", .{std.meta.activeTag(expr.as)}),
     }
 }
 
@@ -2075,4 +2702,32 @@ test "codegen 64-bit integers and mutable pointers" {
     // Callee dereferences const-ref pointer param to get *i64, then loads/stores qword
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 16]\n  mov rax, qword ptr [rcx]\n  mov rcx, rax\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov qword ptr [rcx + 0], rax\n") != null);
+}
+
+test "codegen slices, @slice, and runtime bounds checks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn emit_first(items: []u8) {
+        \\    put_char(items[0]);
+        \\}
+        \\fn main() {
+        \\    var bytes: [4]u8 = "ABCD";
+        \\    var index: i32 = 2;
+        \\    put_char(bytes[index]);
+        \\    var sub: []u8 = @slice(bytes, 1, 3);
+        \\    emit_first(sub);
+        \\}
+    );
+
+    // Runtime bounds-check helper is emitted in .text with .rodata error message
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "__bounds_check_fail:\n") != null);
+    // Dynamic array indexing checks against compile-time array length 4
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, 4\n  jae __bounds_check_fail\n") != null);
+    // @slice checks end <= base_len and start <= end
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rdx, rcx\n  ja __bounds_check_fail\n  cmp rax, rdx\n  ja __bounds_check_fail\n") != null);
+    // Slice indexing checks against runtime slice.len saved at [rsp + 8]
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, qword ptr [rsp + 8]\n  jae __bounds_check_fail\n") != null);
 }

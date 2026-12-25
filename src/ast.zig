@@ -13,12 +13,17 @@ const assert = std.debug.assert;
 pub const TypeExprTag = enum {
     named,
     array,
+    slice,
     pointer,
 };
 
 pub const ArrayTypeExpr = struct {
     element_type: *TypeExpr,
     length: usize,
+};
+
+pub const SliceTypeExpr = struct {
+    element_type: *TypeExpr,
 };
 
 pub const PointerTypeExpr = struct {
@@ -28,6 +33,7 @@ pub const PointerTypeExpr = struct {
 pub const TypeExprAs = union(TypeExprTag) {
     named: []const u8,
     array: ArrayTypeExpr,
+    slice: SliceTypeExpr,
     pointer: PointerTypeExpr,
 };
 
@@ -71,6 +77,22 @@ pub const TypeExpr = struct {
         };
     }
 
+    pub fn create_slice(
+        element_type: *TypeExpr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) TypeExpr {
+        return .{
+            .as = .{ .slice = .{
+                .element_type = element_type,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn create_pointer(
         pointee_type: *TypeExpr,
         file_path: []const u8,
@@ -99,6 +121,10 @@ pub const TypeExpr = struct {
             .array => |array_type| {
                 w.print("[{}]", .{array_type.length}) catch unreachable;
                 array_type.element_type.print(w);
+            },
+            .slice => |slice_type| {
+                w.print("[]", .{}) catch unreachable;
+                slice_type.element_type.print(w);
             },
             .pointer => |pointer_type| {
                 w.print("*", .{}) catch unreachable;
@@ -277,6 +303,7 @@ const ExprTag = enum {
     field_access,
     array_init,
     index_access,
+    slice_expr,
     address_of,
     deref,
 };
@@ -471,6 +498,26 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_slice_expr(
+        object: *Expr,
+        start: *Expr,
+        end: *Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .slice_expr = .{
+                .object = object,
+                .start = start,
+                .end = end,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn create_address_of(
         operand: *Expr,
         file_path: []const u8,
@@ -518,6 +565,7 @@ pub const Expr = struct {
             .field_access => |field_access| field_access.print(w),
             .array_init => |array_init| array_init.print(w),
             .index_access => |index_access| index_access.print(w),
+            .slice_expr => |slice_expr| slice_expr.print(w),
             .address_of => |address_of| address_of.print(w),
             .deref => |deref| deref.print(w),
         }
@@ -538,6 +586,7 @@ pub const ExprAs = union(ExprTag) {
     field_access: FieldAccessExpr,
     array_init: ArrayInitExpr,
     index_access: IndexAccessExpr,
+    slice_expr: SliceExpr,
     address_of: AddressOfExpr,
     deref: DerefExpr,
 };
@@ -715,6 +764,24 @@ pub const IndexAccessExpr = struct {
         w.print("[", .{}) catch unreachable;
         self.index.print(w);
         w.print("]", .{}) catch unreachable;
+    }
+};
+
+pub const SliceExpr = struct {
+    const Self = @This();
+
+    object: *Expr,
+    start: *Expr,
+    end: *Expr,
+
+    pub fn print(self: Self, w: *Writer) void {
+        w.print("@slice(", .{}) catch unreachable;
+        self.object.print(w);
+        w.print(", ", .{}) catch unreachable;
+        self.start.print(w);
+        w.print(", ", .{}) catch unreachable;
+        self.end.print(w);
+        w.print(")", .{}) catch unreachable;
     }
 };
 

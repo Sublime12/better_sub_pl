@@ -12,6 +12,10 @@ Follow these naming conventions throughout this codebase (see `doc/naming-conven
 - **Phase prefixes:** Use `parse_*`, `sema_*`, `gen_*`, and `create_*` for parser, semantic analysis, codegen, and AST constructor functions.
 - **Top-of-file imports:** Alias imported types and free (non-struct) functions at the top of the file (e.g. `const parse = parser_pkg.parse;`, `const sema = sema_pkg.sema;`) instead of calling `*_pkg.fn_name(...)` inline.
 
+## Documentation
+
+- Always keep `README.md` and `doc/` up to date whenever adding, modifying, or removing language features, syntax, types, or CLI options.
+
 ## Testing & CI
 
 Run all checks locally before pushing:

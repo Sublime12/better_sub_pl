@@ -33,6 +33,10 @@ pub const ArrayType = struct {
     length: usize,
 };
 
+pub const SliceType = struct {
+    element_type_id: TypeId,
+};
+
 pub const PointerType = struct {
     pointee_type_id: TypeId,
 };
@@ -41,6 +45,7 @@ pub const TypeKind = union(enum) {
     primitive: PrimitiveKind,
     struct_: StructType,
     array: ArrayType,
+    slice: SliceType,
     pointer: PointerType,
 };
 

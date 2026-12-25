@@ -1,0 +1,143 @@
+# sub2_lang (`better_sub_pl`)
+
+A statically typed compiled programming language written in Zig (0.17.1) targeting Linux x86-64 assembly (`as` + `ld`).
+
+## Language Features
+
+### Primitive Types
+- `u8` (1-byte unsigned integer)
+- `i32` (4-byte signed integer)
+- `i64` (8-byte signed integer)
+- `u64` (8-byte unsigned integer)
+- `bool` (1-byte boolean, literals `true` / `false`)
+
+### Variables and Reassignment
+```sub
+var count: i32 = 10;
+count = count + 1;
+```
+Local variables declared with `var` are mutable within their lexical scope.
+
+### Operators and Precedence
+- **Unary:** `-x`, `!x`, `not x`, `&lvalue`
+- **Postfix:** `value.field`, `value[index]`, `pointer.*`
+- **Multiplicative:** `*`, `/`, `%`
+- **Additive:** `+`, `-`
+- **Comparisons:** `<`, `<=`, `>`, `>=`, `==`, `!=`
+- **Logical (short-circuiting):** `and`, `or`
+- **Grouping:** `(expr)`
+
+### Control Flow
+- `if` / `elseif` / `else` blocks
+- `while` loops with `break` and `continue`
+
+```sub
+var i: i32 = 0;
+while i < 10 {
+    if i == 5 {
+        break;
+    }
+    i = i + 1;
+}
+```
+
+### Functions
+Functions can take typed parameters and optionally specify a return type:
+
+```sub
+fn add(a: i32, b: i32) i32 {
+    return a + b;
+}
+```
+
+- **Parameters** are passed by **immutable const reference** (`const ref`) by default. Reassigning a parameter binding or mutating fields/elements of a non-pointer parameter is rejected during semantic analysis.
+- **Return values** use a caller-provided destination pointer in `rdi`, allowing both primitives and aggregates (`struct`, `[N]T`, `[]T`) to be written directly into the caller's target storage.
+
+### Structs
+User-defined structs support forward references, nesting, natural field alignment, and `@StructName{ ... }` initialization:
+
+```sub
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+var p: Point = @Point{ .x = 1, .y = 2 };
+p.x = 10;
+```
+
+### Fixed-Size Arrays (`[N]T`)
+Fixed-size arrays support array literals, string-literal initialization for `[N]u8`, static and dynamic indexing, and a read-only `.len` (`u64`) property:
+
+```sub
+var message: [5]u8 = "Hello";
+var numbers: [3]i32 = [10, 20, 30];
+var length: u64 = message.len;
+```
+
+- Out-of-bounds constant indices are rejected at compile time.
+- Dynamic array accesses perform runtime bounds checks and print `index out of bounds` to `stderr` and exit with code `1` on violation.
+
+### Slices (`[]T`)
+Slices are fat pointers (`{ ptr: *T, len: u64 }`, 16 bytes, alignment 8) written `[]T` (array syntax without a fixed length):
+
+```sub
+var buffer: [5]u8 = "Hello";
+var full: []u8 = buffer;                # array-to-slice coercion
+var sub: []u8 = @slice(buffer, 1, 4);   # slice from array, slice, or pointer
+var lit: []u8 = "World";                # string literal coercion
+var nums: []i32 = [1, 2, 3];            # array literal coercion
+var ptr: *u8 = sub.ptr;
+var len: u64 = sub.len;
+sub[0] = 65;                            # elements are mutable
+```
+
+- `@slice(base, start, end)` creates a slice from a `[N]T` array, `[]T` slice, or `*T` pointer with compile-time (for constants) and runtime bounds assertions.
+- All slice element accesses (`s[i]`) perform runtime bounds assertions (`index out of bounds` to `stderr`, exit code `1`).
+- A slice parameter binding itself is immutable, while elements accessed through it (`s[i] = ...`) are mutable.
+
+### Mutable Pointers (`*T`)
+Mutable pointers support address-of (`&expr`), dereference (`ptr.*`), pointer indexing (`ptr[i]`), pointer equality (`==` / `!=`), and self-referential structs:
+
+```sub
+fn increment(value: *i32) {
+    value.* = value.* + 1;
+}
+
+var x: i32 = 41;
+increment(&x);
+```
+
+- Taking `&param` of an immutable const-ref parameter is rejected.
+- Passing a `*T` parameter keeps the pointer binding itself immutable while allowing mutation through `ptr.*` and `ptr[i]`.
+
+## Building and Running
+
+Requires Zig 0.17.1, GNU `as`, and `ld` on Linux x86-64.
+
+```bash
+# Build the compiler
+zig build
+
+# Compile and assemble/link a program (outputs ./build/output)
+./zig-out/bin/sub2_lang --gen examples/slices.sub
+./build/output
+
+# Optional compiler flags
+./zig-out/bin/sub2_lang --ast examples/slices.sub   # print parsed AST
+./zig-out/bin/sub2_lang --sema examples/slices.sub  # run semantic analysis
+```
+
+## Running Tests
+
+```bash
+zig fmt --check .
+zig build
+./zig-out/bin/test
+zig build test
+zig build functional-test
+```
+
+## Project Conventions
+
+See [AGENTS.md](AGENTS.md) and [doc/naming-conventions.md](doc/naming-conventions.md) for codebase naming conventions and guidelines.

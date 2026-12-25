@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
     parse_args(args, &options);
     const file_path = options.file_path.?;
 
-    var ast = load_program(alloc, io, file_path) catch |err| {
+    const ast = load_program(alloc, io, file_path) catch |err| {
         switch (err) {
             LoaderErr.ImportFileNotFound => std.debug.print("import file not found\n", .{}),
             LoaderErr.ImportReadFailed => std.debug.print("failed to read imported file\n", .{}),
@@ -68,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
     var sema_result: ?SemaResult = null;
 
     if (options.sema) {
-        sema_result = sema(alloc, &ast) catch |err| {
+        sema_result = sema(alloc, ast) catch |err| {
             switch (err) {
                 SemaErr.UndeclaredVar => std.debug.print("Call to undeclared var\n", .{}),
                 SemaErr.CallUnknownFunction => std.debug.print("unknowns function\n", .{}),

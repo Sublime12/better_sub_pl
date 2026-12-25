@@ -21,6 +21,7 @@ const Stmt = ast_pkg.Stmt;
 const Arg = ast_pkg.Arg;
 const ElseIfBranch = ast_pkg.ElseIfBranch;
 const StructFieldInit = ast_pkg.StructFieldInit;
+const StructInitExpr = ast_pkg.StructInitExpr;
 const Type = types_pkg.Type;
 const TypeId = types_pkg.TypeId;
 const StructField = types_pkg.StructField;
@@ -177,6 +178,12 @@ pub const FnInstantiation = struct {
     mangled_name: []const u8,
 };
 
+pub const ResolvedFnCall = struct {
+    enclosing_fn_name: []const u8,
+    location: SourceLocation,
+    target_name: []const u8,
+};
+
 pub const SemaResult = struct {
     types: std.ArrayList(Type),
     fn_names: std.ArrayList(FnSignature),
@@ -185,6 +192,7 @@ pub const SemaResult = struct {
     type_instantiations: std.ArrayList(TypeInstantiation),
     fn_instantiations: std.ArrayList(FnInstantiation),
     monomorphized_fns: std.ArrayList(FnDecl),
+    resolved_fn_calls: std.ArrayList(ResolvedFnCall),
 
     pub fn init() SemaResult {
         return .{
@@ -195,6 +203,7 @@ pub const SemaResult = struct {
             .type_instantiations = .empty,
             .fn_instantiations = .empty,
             .monomorphized_fns = .empty,
+            .resolved_fn_calls = .empty,
         };
     }
 
@@ -247,6 +256,66 @@ pub const SemaResult = struct {
             }
         }
         return null;
+    }
+
+    pub fn record_resolved_fn_call(
+        self: *SemaResult,
+        alloc: Allocator,
+        enclosing_fn_name: []const u8,
+        location: SourceLocation,
+        target_name: []const u8,
+    ) SemaErr!void {
+        for (self.resolved_fn_calls.items) |*entry| {
+            if (std.mem.eql(u8, entry.enclosing_fn_name, enclosing_fn_name) and
+                entry.location.cursor.pos == location.cursor.pos and
+                std.mem.eql(u8, entry.location.file_path, location.file_path))
+            {
+                entry.target_name = target_name;
+                return;
+            }
+        }
+        try self.resolved_fn_calls.append(alloc, .{
+            .enclosing_fn_name = enclosing_fn_name,
+            .location = location,
+            .target_name = target_name,
+        });
+    }
+
+    pub fn resolve_fn_call_name(
+        self: SemaResult,
+        enclosing_fn_name: []const u8,
+        location: SourceLocation,
+        fallback_name: []const u8,
+    ) []const u8 {
+        for (self.resolved_fn_calls.items) |entry| {
+            if (std.mem.eql(u8, entry.enclosing_fn_name, enclosing_fn_name) and
+                entry.location.cursor.pos == location.cursor.pos and
+                std.mem.eql(u8, entry.location.file_path, location.file_path))
+            {
+                return entry.target_name;
+            }
+        }
+        return fallback_name;
+    }
+
+    pub fn lookup_generic_type_id(self: SemaResult, name: []const u8, type_args: []const TypeExpr) ?TypeId {
+        var arg_ids_buffer: [32]TypeId = undefined;
+        if (type_args.len > arg_ids_buffer.len) return null;
+        for (type_args, 0..) |type_arg, index| {
+            arg_ids_buffer[index] = self.resolve_type_expr(type_arg) orelse return null;
+        }
+        const instantiation_index = self.lookup_type_instantiation_index(
+            name,
+            arg_ids_buffer[0..type_args.len],
+        ) orelse return null;
+        return self.type_instantiations.items[instantiation_index].type_id;
+    }
+
+    pub fn resolve_struct_init_type_id(self: SemaResult, struct_init: StructInitExpr) ?TypeId {
+        if (struct_init.type_args.items.len == 0) {
+            return self.lookup_type_by_name(struct_init.type_name);
+        }
+        return self.lookup_generic_type_id(struct_init.type_name, struct_init.type_args.items);
     }
 
     pub fn lookup_type_by_name(self: SemaResult, name: []const u8) ?TypeId {
@@ -350,18 +419,10 @@ pub const SemaResult = struct {
                 const pointee_type_id = self.resolve_type_expr(pointer_type.pointee_type.*) orelse return null;
                 return self.lookup_pointer_type(pointee_type_id);
             },
-            .generic_instance => |generic_type| {
-                var arg_ids_buffer: [32]TypeId = undefined;
-                if (generic_type.type_args.items.len > arg_ids_buffer.len) return null;
-                for (generic_type.type_args.items, 0..) |type_arg, index| {
-                    arg_ids_buffer[index] = self.resolve_type_expr(type_arg) orelse return null;
-                }
-                const instantiation_index = self.lookup_type_instantiation_index(
-                    generic_type.name,
-                    arg_ids_buffer[0..generic_type.type_args.items.len],
-                ) orelse return null;
-                return self.type_instantiations.items[instantiation_index].type_id;
-            },
+            .generic_instance => |generic_type| self.lookup_generic_type_id(
+                generic_type.name,
+                generic_type.type_args.items,
+            ),
         };
     }
 
@@ -471,7 +532,7 @@ const PendingStruct = struct {
 
 pub fn sema(
     alloc: Allocator,
-    ast: *Ast,
+    ast: Ast,
 ) SemaErr!SemaResult {
     var result = SemaResult.init();
 
@@ -550,10 +611,10 @@ pub fn sema(
     try finish_all_type_instantiations(alloc, &result);
 
     // Pass 3: validate non-generic function signatures and bodies (monomorphizing generics on demand)
-    for (ast.decls.items) |*decl| {
+    for (ast.decls.items) |decl| {
         switch (decl.kind) {
             .import_decl, .struct_decl => {},
-            .fn_decl => |*fn_decl| {
+            .fn_decl => |fn_decl| {
                 if (fn_decl.signature.type_params.items.len == 0) {
                     try sema_fn_decl(alloc, fn_decl, &result);
                 }
@@ -1068,7 +1129,7 @@ fn instantiate_generic_fn(
         };
     }
 
-    var specialized_fn = try clone_fn_decl(alloc, template.decl, mangled_name, substitutions);
+    const specialized_fn = try clone_fn_decl(alloc, template.decl, mangled_name, substitutions);
 
     // Register signature and instantiation before checking body so recursive generic calls hit cache
     try result.fn_instantiations.append(alloc, .{
@@ -1078,7 +1139,7 @@ fn instantiate_generic_fn(
     });
     try result.fn_names.append(alloc, specialized_fn.signature);
 
-    try sema_fn_decl(alloc, &specialized_fn, result);
+    try sema_fn_decl(alloc, specialized_fn, result);
     try result.monomorphized_fns.append(alloc, specialized_fn);
 
     return mangled_name;
@@ -1188,8 +1249,9 @@ fn match_type_expr_for_inference(
 fn infer_generic_fn_type_args(
     alloc: Allocator,
     template: GenericFnTemplate,
-    call_args: []Expr,
+    call_args: []const Expr,
     decl_vars: *std.ArrayList(VarInfo),
+    current_fn_name: []const u8,
     result: *SemaResult,
     location: SourceLocation,
 ) SemaErr![]TypeId {
@@ -1202,8 +1264,8 @@ fn infer_generic_fn_type_args(
     defer alloc.free(arg_types);
 
     // Evaluate argument expressions once (resolving any nested generic calls)
-    for (call_args, 0..) |*arg_expr, index| {
-        arg_types[index] = try sema_expr(alloc, arg_expr, decl_vars, result);
+    for (call_args, 0..) |arg_expr, index| {
+        arg_types[index] = try sema_expr(alloc, arg_expr, decl_vars, current_fn_name, result);
     }
 
     // Pass 1: infer from concrete typed arguments first (skipping untyped numeric literals)
@@ -1379,7 +1441,7 @@ fn resolve_struct(
 
 fn sema_fn_decl(
     alloc: Allocator,
-    fn_decl: *FnDecl,
+    fn_decl: FnDecl,
     result: *SemaResult,
 ) SemaErr!void {
     var decl_vars: std.ArrayList(VarInfo) = .empty;
@@ -1399,13 +1461,22 @@ fn sema_fn_decl(
     else
         null;
 
-    try sema_block(alloc, &fn_decl.body, &decl_vars, expected_return_type_id, result, 0);
+    try sema_block(
+        alloc,
+        fn_decl.body,
+        &decl_vars,
+        fn_decl.signature.name,
+        expected_return_type_id,
+        result,
+        0,
+    );
 }
 
 fn sema_block(
     alloc: Allocator,
-    block: *BlockStmt,
+    block: BlockStmt,
     decl_vars: *std.ArrayList(VarInfo),
+    current_fn_name: []const u8,
     expected_return_type_id: ?TypeId,
     result: *SemaResult,
     loop_depth: usize,
@@ -1413,12 +1484,12 @@ fn sema_block(
     const length = decl_vars.items.len;
     defer decl_vars.items.len = length;
 
-    for (block.stmts.items) |*stmt| {
+    for (block.stmts.items) |stmt| {
         switch (stmt.kind) {
-            .var_decl => |*var_decl| {
+            .var_decl => |var_decl| {
                 const declared_type_id = try result.resolve_or_create_type(alloc, var_decl.type_);
-                if (var_decl.value) |*value_expr| {
-                    try validate_value_for_type(alloc, declared_type_id, value_expr, decl_vars, result);
+                if (var_decl.value) |value_expr| {
+                    try validate_value_for_type(alloc, declared_type_id, value_expr, decl_vars, current_fn_name, result);
                 }
 
                 try decl_vars.append(alloc, .{
@@ -1427,40 +1498,72 @@ fn sema_block(
                     .is_mutable = true,
                 });
             },
-            .assign => |*assign| {
-                if (!try is_valid_lvalue(alloc, &assign.lvalue, decl_vars, result)) {
+            .assign => |assign| {
+                if (!try is_valid_lvalue(alloc, assign.lvalue, decl_vars, current_fn_name, result)) {
                     print_error_line("invalid assignment target", .{}, assign.lvalue.location);
                     return SemaErr.InvalidAssignmentTarget;
                 }
-                const target_type_id = (try sema_expr(alloc, &assign.lvalue, decl_vars, result)) orelse {
+                const target_type_id = (try sema_expr(alloc, assign.lvalue, decl_vars, current_fn_name, result)) orelse {
                     print_error_line("invalid assignment target", .{}, assign.lvalue.location);
                     return SemaErr.InvalidAssignmentTarget;
                 };
-                if (!try is_lvalue_mutable(alloc, &assign.lvalue, decl_vars, result)) {
+                if (!try is_lvalue_mutable(alloc, assign.lvalue, decl_vars, current_fn_name, result)) {
                     print_error_line("cannot assign to immutable parameter", .{}, assign.lvalue.location);
                     return SemaErr.AssignToImmutable;
                 }
-                try validate_value_for_type(alloc, target_type_id, &assign.rvalue, decl_vars, result);
+                try validate_value_for_type(alloc, target_type_id, assign.rvalue, decl_vars, current_fn_name, result);
             },
-            .expr_stmt => |*expr| {
-                _ = try sema_expr(alloc, expr, decl_vars, result);
+            .expr_stmt => |expr| {
+                _ = try sema_expr(alloc, expr, decl_vars, current_fn_name, result);
             },
-            .if_ => |*if_| {
-                try check_condition_expr(alloc, &if_.condition, decl_vars, result);
-                try sema_block(alloc, &if_.then_body, decl_vars, expected_return_type_id, result, loop_depth);
+            .if_ => |if_| {
+                try check_condition_expr(alloc, if_.condition, decl_vars, current_fn_name, result);
+                try sema_block(
+                    alloc,
+                    if_.then_body,
+                    decl_vars,
+                    current_fn_name,
+                    expected_return_type_id,
+                    result,
+                    loop_depth,
+                );
 
-                for (if_.else_if_branches.items) |*branch| {
-                    try check_condition_expr(alloc, &branch.condition, decl_vars, result);
-                    try sema_block(alloc, &branch.body, decl_vars, expected_return_type_id, result, loop_depth);
+                for (if_.else_if_branches.items) |branch| {
+                    try check_condition_expr(alloc, branch.condition, decl_vars, current_fn_name, result);
+                    try sema_block(
+                        alloc,
+                        branch.body,
+                        decl_vars,
+                        current_fn_name,
+                        expected_return_type_id,
+                        result,
+                        loop_depth,
+                    );
                 }
 
-                if (if_.else_body) |*else_block| {
-                    try sema_block(alloc, else_block, decl_vars, expected_return_type_id, result, loop_depth);
+                if (if_.else_body) |else_block| {
+                    try sema_block(
+                        alloc,
+                        else_block,
+                        decl_vars,
+                        current_fn_name,
+                        expected_return_type_id,
+                        result,
+                        loop_depth,
+                    );
                 }
             },
-            .while_ => |*while_stmt| {
-                try check_condition_expr(alloc, &while_stmt.condition, decl_vars, result);
-                try sema_block(alloc, &while_stmt.body, decl_vars, expected_return_type_id, result, loop_depth + 1);
+            .while_ => |while_stmt| {
+                try check_condition_expr(alloc, while_stmt.condition, decl_vars, current_fn_name, result);
+                try sema_block(
+                    alloc,
+                    while_stmt.body,
+                    decl_vars,
+                    current_fn_name,
+                    expected_return_type_id,
+                    result,
+                    loop_depth + 1,
+                );
             },
             .break_ => {
                 if (loop_depth == 0) {
@@ -1474,10 +1577,10 @@ fn sema_block(
                     return SemaErr.ContinueOutsideLoop;
                 }
             },
-            .return_ => |*maybe_value| {
+            .return_ => |maybe_value| {
                 if (expected_return_type_id) |expected_type_id| {
-                    if (maybe_value.*) |*value| {
-                        try validate_value_for_type(alloc, expected_type_id, value, decl_vars, result);
+                    if (maybe_value) |value| {
+                        try validate_value_for_type(alloc, expected_type_id, value, decl_vars, current_fn_name, result);
                     } else {
                         const expected_type = result.get_type(expected_type_id);
                         print_error_line(
@@ -1488,7 +1591,7 @@ fn sema_block(
                         return SemaErr.TypeMismatch;
                     }
                 } else {
-                    if (maybe_value.*) |value| {
+                    if (maybe_value) |value| {
                         print_error_line("void function cannot return a value", .{}, value.location);
                         return SemaErr.TypeMismatch;
                     }
@@ -1501,14 +1604,15 @@ fn sema_block(
 fn validate_value_for_type(
     alloc: Allocator,
     target_type_id: TypeId,
-    value_expr: *Expr,
+    value_expr: Expr,
     decl_vars: *std.ArrayList(VarInfo),
+    current_fn_name: []const u8,
     result: *SemaResult,
 ) SemaErr!void {
     const target_type = result.get_type(target_type_id);
 
     switch (value_expr.kind) {
-        .array_init => |*array_init| {
+        .array_init => |array_init| {
             switch (target_type.kind) {
                 .array => |array_type| {
                     if (array_init.elements.items.len != array_type.length) {
@@ -1520,14 +1624,14 @@ fn validate_value_for_type(
                         return SemaErr.ArrayLengthMismatch;
                     }
 
-                    for (array_init.elements.items) |*element| {
-                        try validate_value_for_type(alloc, array_type.element_type_id, element, decl_vars, result);
+                    for (array_init.elements.items) |element| {
+                        try validate_value_for_type(alloc, array_type.element_type_id, element, decl_vars, current_fn_name, result);
                     }
                     return;
                 },
                 .slice => |slice_type| {
-                    for (array_init.elements.items) |*element| {
-                        try validate_value_for_type(alloc, slice_type.element_type_id, element, decl_vars, result);
+                    for (array_init.elements.items) |element| {
+                        try validate_value_for_type(alloc, slice_type.element_type_id, element, decl_vars, current_fn_name, result);
                     }
                     return;
                 },
@@ -1586,8 +1690,8 @@ fn validate_value_for_type(
         else => {},
     }
 
-    if (is_untyped_float(value_expr.*)) {
-        _ = try sema_expr(alloc, value_expr, decl_vars, result);
+    if (is_untyped_float(value_expr)) {
+        _ = try sema_expr(alloc, value_expr, decl_vars, current_fn_name, result);
         if (!is_float_type(target_type_id)) {
             print_error_line("type mismatch (expected {s})", .{target_type.name}, value_expr.location);
             return SemaErr.TypeMismatch;
@@ -1595,13 +1699,13 @@ fn validate_value_for_type(
         return;
     }
 
-    if (is_untyped_int(value_expr.*)) {
-        _ = try sema_expr(alloc, value_expr, decl_vars, result);
+    if (is_untyped_int(value_expr)) {
+        _ = try sema_expr(alloc, value_expr, decl_vars, current_fn_name, result);
         if (!is_integer_type(target_type_id)) {
             print_error_line("type mismatch (expected {s})", .{target_type.name}, value_expr.location);
             return SemaErr.TypeMismatch;
         }
-        if (try_eval_constant_int(value_expr.*)) |constant_value| {
+        if (try_eval_constant_int(value_expr)) |constant_value| {
             if (!fits_in_integer_type(constant_value, target_type_id)) {
                 print_error_line(
                     "integer literal {} does not fit in type '{s}'",
@@ -1614,15 +1718,15 @@ fn validate_value_for_type(
         return;
     }
 
-    const value_type_id = try sema_expr(alloc, value_expr, decl_vars, result);
+    const value_type_id = try sema_expr(alloc, value_expr, decl_vars, current_fn_name, result);
     if (target_type.kind == .slice) {
         if (value_type_id) |resolved_value_type_id| {
             const value_type = result.get_type(resolved_value_type_id);
             if (value_type.kind == .array and
                 value_type.kind.array.element_type_id == target_type.kind.slice.element_type_id)
             {
-                if (try is_valid_lvalue(alloc, value_expr, decl_vars, result) and
-                    !try is_lvalue_mutable(alloc, value_expr, decl_vars, result))
+                if (try is_valid_lvalue(alloc, value_expr, decl_vars, current_fn_name, result) and
+                    !try is_lvalue_mutable(alloc, value_expr, decl_vars, current_fn_name, result))
                 {
                     print_error_line(
                         "cannot coerce immutable array parameter to mutable slice",
@@ -1635,7 +1739,7 @@ fn validate_value_for_type(
             }
         }
     }
-    if (!is_assignable(target_type_id, value_type_id, value_expr.*)) {
+    if (!is_assignable(target_type_id, value_type_id, value_expr)) {
         print_error_line("type mismatch (expected {s})", .{target_type.name}, value_expr.location);
         return SemaErr.TypeMismatch;
     }
@@ -1823,11 +1927,12 @@ fn resolve_strict_float_pair(
 
 fn check_condition_expr(
     alloc: Allocator,
-    expr: *Expr,
+    expr: Expr,
     decl_vars: *std.ArrayList(VarInfo),
+    current_fn_name: []const u8,
     result: *SemaResult,
 ) SemaErr!void {
-    const condition_type_id = try sema_expr(alloc, expr, decl_vars, result);
+    const condition_type_id = try sema_expr(alloc, expr, decl_vars, current_fn_name, result);
     if (condition_type_id) |type_id| {
         const condition_type = result.get_type(type_id);
         if (is_float_type(type_id)) {
@@ -1849,17 +1954,18 @@ fn check_condition_expr(
 
 fn is_valid_lvalue(
     alloc: Allocator,
-    expr: *Expr,
+    expr: Expr,
     decl_vars: *std.ArrayList(VarInfo),
+    current_fn_name: []const u8,
     result: *SemaResult,
 ) SemaErr!bool {
     return switch (expr.kind) {
         .identifier, .deref => true,
         .field_access => |field_access| {
-            if (!try is_valid_lvalue(alloc, field_access.object, decl_vars, result)) {
+            if (!try is_valid_lvalue(alloc, field_access.object.*, decl_vars, current_fn_name, result)) {
                 return false;
             }
-            const object_type_id = (try sema_expr(alloc, field_access.object, decl_vars, result)) orelse return false;
+            const object_type_id = (try sema_expr(alloc, field_access.object.*, decl_vars, current_fn_name, result)) orelse return false;
             return result.get_type(object_type_id).kind == .struct_;
         },
         .index_access => |index_access| {
@@ -1867,10 +1973,10 @@ fn is_valid_lvalue(
                 .string_literal, .c_string_literal, .array_init, .int_literal, .float_literal, .bool_literal, .unary, .binary, .struct_init, .size_of, .address_of => return false,
                 else => {},
             }
-            if (try is_valid_lvalue(alloc, index_access.object, decl_vars, result)) {
+            if (try is_valid_lvalue(alloc, index_access.object.*, decl_vars, current_fn_name, result)) {
                 return true;
             }
-            const object_type_id = try sema_expr(alloc, index_access.object, decl_vars, result);
+            const object_type_id = try sema_expr(alloc, index_access.object.*, decl_vars, current_fn_name, result);
             if (object_type_id) |resolved_id| {
                 const kind = result.get_type(resolved_id).kind;
                 return kind == .pointer or kind == .slice;
@@ -1883,8 +1989,9 @@ fn is_valid_lvalue(
 
 fn is_lvalue_mutable(
     alloc: Allocator,
-    expr: *Expr,
+    expr: Expr,
     decl_vars: *std.ArrayList(VarInfo),
+    current_fn_name: []const u8,
     result: *SemaResult,
 ) SemaErr!bool {
     return switch (expr.kind) {
@@ -1893,16 +2000,16 @@ fn is_lvalue_mutable(
             return var_info.is_mutable;
         },
         .deref => true,
-        .field_access => |field_access| is_lvalue_mutable(alloc, field_access.object, decl_vars, result),
+        .field_access => |field_access| is_lvalue_mutable(alloc, field_access.object.*, decl_vars, current_fn_name, result),
         .index_access => |index_access| {
-            const object_type_id = try sema_expr(alloc, index_access.object, decl_vars, result);
+            const object_type_id = try sema_expr(alloc, index_access.object.*, decl_vars, current_fn_name, result);
             if (object_type_id) |resolved_id| {
                 const kind = result.get_type(resolved_id).kind;
                 if (kind == .pointer or kind == .slice) {
                     return true;
                 }
             }
-            return is_lvalue_mutable(alloc, index_access.object, decl_vars, result);
+            return is_lvalue_mutable(alloc, index_access.object.*, decl_vars, current_fn_name, result);
         },
         else => false,
     };
@@ -1947,12 +2054,14 @@ fn is_assignable(
 
 fn sema_expr(
     alloc: Allocator,
-    expr: *Expr,
+    expr: Expr,
     decl_vars: *std.ArrayList(VarInfo),
+    current_fn_name: []const u8,
     result: *SemaResult,
 ) SemaErr!?TypeId {
     switch (expr.kind) {
-        .fn_call => |*fn_call| {
+        .fn_call => |fn_call| {
+            var target_fn_name = fn_call.name;
             if (result.lookup_generic_fn(fn_call.name)) |template| {
                 if (fn_call.args.items.len != template.decl.signature.args.items.len) {
                     print_error_line(
@@ -1981,13 +2090,14 @@ fn sema_expr(
                     template,
                     fn_call.args.items,
                     decl_vars,
+                    current_fn_name,
                     result,
                     expr.location,
                 );
 
                 const mangled_name = try instantiate_generic_fn(alloc, result, template, type_arg_ids);
-                fn_call.name = mangled_name;
-                fn_call.type_args = .empty;
+                try result.record_resolved_fn_call(alloc, current_fn_name, expr.location, mangled_name);
+                target_fn_name = mangled_name;
             } else if (fn_call.type_args.items.len > 0) {
                 if (result.lookup_fn_by_name(fn_call.name) != null) {
                     print_error_line("function '{s}' is not generic", .{fn_call.name}, expr.location);
@@ -1997,28 +2107,28 @@ fn sema_expr(
                 return SemaErr.CallUnknownFunction;
             }
 
-            const signature = result.lookup_fn_by_name(fn_call.name) orelse {
-                print_error_line("call to undefined function: {s}", .{fn_call.name}, expr.location);
+            const signature = result.lookup_fn_by_name(target_fn_name) orelse {
+                print_error_line("call to undefined function: {s}", .{target_fn_name}, expr.location);
                 return SemaErr.CallUnknownFunction;
             };
             if (fn_call.args.items.len != signature.args.items.len) {
                 print_error_line(
                     "function '{s}' expects {} arguments, found {}",
-                    .{ fn_call.name, signature.args.items.len, fn_call.args.items.len },
+                    .{ target_fn_name, signature.args.items.len, fn_call.args.items.len },
                     expr.location,
                 );
                 return SemaErr.ArgumentCountMismatch;
             }
-            for (fn_call.args.items, signature.args.items) |*argument_expr, parameter| {
+            for (fn_call.args.items, signature.args.items) |argument_expr, parameter| {
                 const expected_parameter_type_id = try result.resolve_or_create_type(alloc, parameter.type_);
-                try validate_value_for_type(alloc, expected_parameter_type_id, argument_expr, decl_vars, result);
+                try validate_value_for_type(alloc, expected_parameter_type_id, argument_expr, decl_vars, current_fn_name, result);
             }
             if (signature.return_type) |return_type| {
                 return try result.resolve_or_create_type(alloc, return_type);
             }
             return null;
         },
-        .syscall => |*syscall_expr| {
+        .syscall => |syscall_expr| {
             const spec = lookup_syscall(syscall_expr.name) orelse {
                 print_error_line("unknown syscall: #{s}", .{syscall_expr.name}, expr.location);
                 return SemaErr.UnknownSyscall;
@@ -2031,9 +2141,9 @@ fn sema_expr(
                 );
                 return SemaErr.ArgumentCountMismatch;
             }
-            for (syscall_expr.args.items, spec.param_types) |*argument_expr, parameter_type| {
+            for (syscall_expr.args.items, spec.param_types) |argument_expr, parameter_type| {
                 const expected_type_id = try resolve_syscall_type(result, alloc, parameter_type);
-                try validate_value_for_type(alloc, expected_type_id, argument_expr, decl_vars, result);
+                try validate_value_for_type(alloc, expected_type_id, argument_expr, decl_vars, current_fn_name, result);
             }
             if (spec.return_type) |return_type| {
                 return try resolve_syscall_type(result, alloc, return_type);
@@ -2059,7 +2169,7 @@ fn sema_expr(
         .float_literal => return F64_TYPE_ID,
         .bool_literal => return BOOL_TYPE_ID,
         .unary => |unary| {
-            const operand_type_id = try sema_expr(alloc, unary.operand, decl_vars, result);
+            const operand_type_id = try sema_expr(alloc, unary.operand.*, decl_vars, current_fn_name, result);
             switch (unary.operator) {
                 .negate => {
                     if (is_untyped_float(unary.operand.*)) {
@@ -2069,7 +2179,7 @@ fn sema_expr(
                         return operand_type_id.?;
                     }
                     if (is_untyped_int(unary.operand.*)) {
-                        if (try_eval_constant_int(expr.*)) |constant_value| {
+                        if (try_eval_constant_int(expr)) |constant_value| {
                             if (constant_value > std.math.maxInt(i32) or constant_value < std.math.minInt(i32)) {
                                 return I64_TYPE_ID;
                             }
@@ -2096,8 +2206,8 @@ fn sema_expr(
             }
         },
         .binary => |binary| {
-            const left_type_id = try sema_expr(alloc, binary.left, decl_vars, result);
-            const right_type_id = try sema_expr(alloc, binary.right, decl_vars, result);
+            const left_type_id = try sema_expr(alloc, binary.left.*, decl_vars, current_fn_name, result);
+            const right_type_id = try sema_expr(alloc, binary.right.*, decl_vars, current_fn_name, result);
             switch (binary.operator) {
                 .add, .subtract, .multiply, .divide => {
                     if (is_float_type(left_type_id) or is_float_type(right_type_id)) {
@@ -2106,7 +2216,7 @@ fn sema_expr(
                             left_type_id,
                             binary.right.*,
                             right_type_id,
-                            expr.*,
+                            expr,
                         );
                     }
                     return try resolve_strict_integer_pair(
@@ -2114,7 +2224,7 @@ fn sema_expr(
                         left_type_id,
                         binary.right.*,
                         right_type_id,
-                        expr.*,
+                        expr,
                         result,
                     );
                 },
@@ -2124,7 +2234,7 @@ fn sema_expr(
                         left_type_id,
                         binary.right.*,
                         right_type_id,
-                        expr.*,
+                        expr,
                         result,
                     );
                 },
@@ -2135,7 +2245,7 @@ fn sema_expr(
                             left_type_id,
                             binary.right.*,
                             right_type_id,
-                            expr.*,
+                            expr,
                         );
                         return BOOL_TYPE_ID;
                     }
@@ -2144,7 +2254,7 @@ fn sema_expr(
                         left_type_id,
                         binary.right.*,
                         right_type_id,
-                        expr.*,
+                        expr,
                         result,
                     );
                     return BOOL_TYPE_ID;
@@ -2156,7 +2266,7 @@ fn sema_expr(
                             left_type_id,
                             binary.right.*,
                             right_type_id,
-                            expr.*,
+                            expr,
                         );
                         return BOOL_TYPE_ID;
                     }
@@ -2166,7 +2276,7 @@ fn sema_expr(
                             left_type_id,
                             binary.right.*,
                             right_type_id,
-                            expr.*,
+                            expr,
                             result,
                         );
                         return BOOL_TYPE_ID;
@@ -2197,30 +2307,26 @@ fn sema_expr(
         },
         .string_literal => return null,
         .c_string_literal => return try result.intern_pointer_type(alloc, U8_TYPE_ID),
-        .array_init => |*array_init| {
-            for (array_init.elements.items) |*element| {
-                _ = try sema_expr(alloc, element, decl_vars, result);
+        .array_init => |array_init| {
+            for (array_init.elements.items) |element| {
+                _ = try sema_expr(alloc, element, decl_vars, current_fn_name, result);
             }
             return null;
         },
-        .struct_init => |*struct_init| {
-            if (struct_init.type_args.items.len > 0) {
-                const instantiated_type_id = try instantiate_generic_type(
+        .struct_init => |struct_init| {
+            const type_id: TypeId = if (struct_init.type_args.items.len > 0)
+                try instantiate_generic_type(
                     alloc,
                     result,
                     struct_init.type_name,
                     struct_init.type_args.items,
                     expr.location,
                     true,
-                );
-                struct_init.type_name = result.get_type(instantiated_type_id).name;
-                struct_init.type_args = .empty;
-            } else if (result.lookup_generic_type(struct_init.type_name) != null) {
+                )
+            else if (result.lookup_generic_type(struct_init.type_name) != null) {
                 print_error_line("generic type '{s}' requires type arguments", .{struct_init.type_name}, expr.location);
                 return SemaErr.TypeArgCountMismatch;
-            }
-
-            const type_id = result.lookup_type_by_name(struct_init.type_name) orelse {
+            } else result.lookup_type_by_name(struct_init.type_name) orelse {
                 print_error_line("unknown struct type: {s}", .{struct_init.type_name}, expr.location);
                 return SemaErr.UnknownType;
             };
@@ -2228,7 +2334,7 @@ fn sema_expr(
             const struct_type = switch (type_info.kind) {
                 .struct_ => |struct_info| struct_info,
                 else => {
-                    print_error_line("type '{s}' is not a struct", .{struct_init.type_name}, expr.location);
+                    print_error_line("type '{s}' is not a struct", .{type_info.name}, expr.location);
                     return SemaErr.NotAStruct;
                 },
             };
@@ -2237,7 +2343,7 @@ fn sema_expr(
             defer alloc.free(seen);
             @memset(seen, false);
 
-            for (struct_init.fields.items) |*field_init| {
+            for (struct_init.fields.items) |field_init| {
                 var found_index: ?usize = null;
                 for (struct_type.fields.items, 0..) |struct_field, index| {
                     if (std.mem.eql(u8, struct_field.name, field_init.name)) {
@@ -2248,7 +2354,7 @@ fn sema_expr(
                 const field_index = found_index orelse {
                     print_error_line(
                         "unknown field '{s}' on struct '{s}'",
-                        .{ field_init.name, struct_init.type_name },
+                        .{ field_init.name, type_info.name },
                         field_init.location,
                     );
                     return SemaErr.UnknownField;
@@ -2256,7 +2362,7 @@ fn sema_expr(
                 if (seen[field_index]) {
                     print_error_line(
                         "duplicate field '{s}' in initialization of '{s}'",
-                        .{ field_init.name, struct_init.type_name },
+                        .{ field_init.name, type_info.name },
                         field_init.location,
                     );
                     return SemaErr.DuplicateField;
@@ -2264,14 +2370,14 @@ fn sema_expr(
                 seen[field_index] = true;
 
                 const expected_type_id = struct_type.fields.items[field_index].type_id;
-                try validate_value_for_type(alloc, expected_type_id, &field_init.value, decl_vars, result);
+                try validate_value_for_type(alloc, expected_type_id, field_init.value, decl_vars, current_fn_name, result);
             }
 
             for (struct_type.fields.items, 0..) |struct_field, index| {
                 if (!seen[index]) {
                     print_error_line(
                         "missing field '{s}' in initialization of struct '{s}'",
-                        .{ struct_field.name, struct_init.type_name },
+                        .{ struct_field.name, type_info.name },
                         expr.location,
                     );
                     return SemaErr.MissingField;
@@ -2281,7 +2387,7 @@ fn sema_expr(
             return type_id;
         },
         .field_access => |field_access| {
-            const object_type_id = (try sema_expr(alloc, field_access.object, decl_vars, result)) orelse {
+            const object_type_id = (try sema_expr(alloc, field_access.object.*, decl_vars, current_fn_name, result)) orelse {
                 print_error_line(
                     "cannot access field '{s}' on non-struct value",
                     .{field_access.field},
@@ -2338,7 +2444,7 @@ fn sema_expr(
             }
         },
         .index_access => |index_access| {
-            const object_type_id = (try sema_expr(alloc, index_access.object, decl_vars, result)) orelse {
+            const object_type_id = (try sema_expr(alloc, index_access.object.*, decl_vars, current_fn_name, result)) orelse {
                 print_error_line("cannot index into non-array value", .{}, expr.location);
                 return SemaErr.NotAnArray;
             };
@@ -2358,7 +2464,7 @@ fn sema_expr(
                             }
                         }
                     }
-                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index, decl_vars, result);
+                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index.*, decl_vars, current_fn_name, result);
                     return array_type.element_type_id;
                 },
                 .slice => |slice_type| {
@@ -2374,11 +2480,11 @@ fn sema_expr(
                             }
                         }
                     }
-                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index, decl_vars, result);
+                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index.*, decl_vars, current_fn_name, result);
                     return slice_type.element_type_id;
                 },
                 .pointer => |pointer_type| {
-                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index, decl_vars, result);
+                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index.*, decl_vars, current_fn_name, result);
                     return pointer_type.pointee_type_id;
                 },
                 else => {
@@ -2388,7 +2494,7 @@ fn sema_expr(
             }
         },
         .slice_expr => |slice_expr| {
-            const object_type_id = (try sema_expr(alloc, slice_expr.object, decl_vars, result)) orelse {
+            const object_type_id = (try sema_expr(alloc, slice_expr.object.*, decl_vars, current_fn_name, result)) orelse {
                 print_error_line("cannot slice untyped expression", .{}, expr.location);
                 return SemaErr.InvalidSlice;
             };
@@ -2418,13 +2524,13 @@ fn sema_expr(
                 return SemaErr.IndexOutOfBounds;
             }
 
-            try validate_value_for_type(alloc, U64_TYPE_ID, slice_expr.start, decl_vars, result);
-            try validate_value_for_type(alloc, U64_TYPE_ID, slice_expr.end, decl_vars, result);
+            try validate_value_for_type(alloc, U64_TYPE_ID, slice_expr.start.*, decl_vars, current_fn_name, result);
+            try validate_value_for_type(alloc, U64_TYPE_ID, slice_expr.end.*, decl_vars, current_fn_name, result);
 
             switch (object_type.kind) {
                 .array => |array_type| {
-                    if (try is_valid_lvalue(alloc, slice_expr.object, decl_vars, result) and
-                        !try is_lvalue_mutable(alloc, slice_expr.object, decl_vars, result))
+                    if (try is_valid_lvalue(alloc, slice_expr.object.*, decl_vars, current_fn_name, result) and
+                        !try is_lvalue_mutable(alloc, slice_expr.object.*, decl_vars, current_fn_name, result))
                     {
                         print_error_line(
                             "cannot slice immutable array parameter into mutable slice",
@@ -2462,7 +2568,7 @@ fn sema_expr(
         .cast => |cast_expr| {
             const destination_type_id = try result.resolve_or_create_type(alloc, cast_expr.target_type);
             const destination_type = result.get_type(destination_type_id);
-            const operand_type_id = try sema_expr(alloc, cast_expr.operand, decl_vars, result);
+            const operand_type_id = try sema_expr(alloc, cast_expr.operand.*, decl_vars, current_fn_name, result);
 
             const both_numeric = (is_integer_type(destination_type_id) or is_float_type(destination_type_id)) and
                 (is_integer_type(operand_type_id) or is_float_type(operand_type_id));
@@ -2485,22 +2591,22 @@ fn sema_expr(
             return U64_TYPE_ID;
         },
         .address_of => |address_of| {
-            if (!try is_valid_lvalue(alloc, address_of.operand, decl_vars, result)) {
+            if (!try is_valid_lvalue(alloc, address_of.operand.*, decl_vars, current_fn_name, result)) {
                 print_error_line("cannot take address of non-lvalue expression", .{}, expr.location);
                 return SemaErr.InvalidAddressOfTarget;
             }
-            const operand_type_id = (try sema_expr(alloc, address_of.operand, decl_vars, result)) orelse {
+            const operand_type_id = (try sema_expr(alloc, address_of.operand.*, decl_vars, current_fn_name, result)) orelse {
                 print_error_line("cannot take address of untyped expression", .{}, expr.location);
                 return SemaErr.InvalidAddressOfTarget;
             };
-            if (!try is_lvalue_mutable(alloc, address_of.operand, decl_vars, result)) {
+            if (!try is_lvalue_mutable(alloc, address_of.operand.*, decl_vars, current_fn_name, result)) {
                 print_error_line("cannot take mutable pointer to immutable parameter", .{}, expr.location);
                 return SemaErr.AssignToImmutable;
             }
             return try result.intern_pointer_type(alloc, operand_type_id);
         },
         .deref => |deref| {
-            const operand_type_id = (try sema_expr(alloc, deref.operand, decl_vars, result)) orelse {
+            const operand_type_id = (try sema_expr(alloc, deref.operand.*, decl_vars, current_fn_name, result)) orelse {
                 print_error_line("cannot dereference non-pointer value", .{}, expr.location);
                 return SemaErr.NotAPointer;
             };
@@ -2597,8 +2703,8 @@ fn lookup_var(vars: []const VarInfo, needle: []const u8) ?VarInfo {
 
 fn test_run_sema(alloc: Allocator, source: []const u8) SemaErr!SemaResult {
     var l = Lexer.init(source, "test.sub");
-    var ast = try parse(&l, alloc);
-    return sema(alloc, &ast);
+    const ast = try parse(&l, alloc);
+    return sema(alloc, ast);
 }
 
 test "sema struct layout alignment and forward reference" {

@@ -304,6 +304,7 @@ const ExprTag = enum {
     array_init,
     index_access,
     slice_expr,
+    cast,
     address_of,
     deref,
 };
@@ -518,6 +519,24 @@ pub const Expr = struct {
         };
     }
 
+    pub fn create_cast(
+        target_type: TypeExpr,
+        operand: *Expr,
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .cast = .{
+                .target_type = target_type,
+                .operand = operand,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
     pub fn create_address_of(
         operand: *Expr,
         file_path: []const u8,
@@ -566,6 +585,7 @@ pub const Expr = struct {
             .array_init => |array_init| array_init.print(w),
             .index_access => |index_access| index_access.print(w),
             .slice_expr => |slice_expr| slice_expr.print(w),
+            .cast => |cast_expr| cast_expr.print(w),
             .address_of => |address_of| address_of.print(w),
             .deref => |deref| deref.print(w),
         }
@@ -587,6 +607,7 @@ pub const ExprAs = union(ExprTag) {
     array_init: ArrayInitExpr,
     index_access: IndexAccessExpr,
     slice_expr: SliceExpr,
+    cast: CastExpr,
     address_of: AddressOfExpr,
     deref: DerefExpr,
 };
@@ -781,6 +802,21 @@ pub const SliceExpr = struct {
         self.start.print(w);
         w.print(", ", .{}) catch unreachable;
         self.end.print(w);
+        w.print(")", .{}) catch unreachable;
+    }
+};
+
+pub const CastExpr = struct {
+    const Self = @This();
+
+    target_type: TypeExpr,
+    operand: *Expr,
+
+    pub fn print(self: Self, w: *Writer) void {
+        w.print("@cast(", .{}) catch unreachable;
+        self.target_type.print(w);
+        w.print(", ", .{}) catch unreachable;
+        self.operand.print(w);
         w.print(")", .{}) catch unreachable;
     }
 };

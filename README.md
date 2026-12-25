@@ -4,12 +4,24 @@ A statically typed compiled programming language written in Zig (0.17.1) targeti
 
 ## Language Features
 
-### Primitive Types
+### Primitive Types & Strict Typing
 - `u8` (1-byte unsigned integer)
 - `i32` (4-byte signed integer)
 - `i64` (8-byte signed integer)
 - `u64` (8-byte unsigned integer)
 - `bool` (1-byte boolean, literals `true` / `false`)
+
+Implicit integer conversions between typed expressions are forbidden. Untyped integer literals (such as `0`, `65`, `5000000000`) adapt to the expected or peer integer type when their value fits in range; otherwise use `@cast(DestType, expr)`.
+
+### Safe Explicit Casts (`@cast`)
+```sub
+var a: i32 = 65;
+var b: u8 = @cast(u8, a);
+var index: u64 = @cast(u64, a);
+```
+
+- `@cast(DestType, value)` converts between integer types (`u8`, `i32`, `i64`, `u64`) with runtime range checking.
+- If the runtime value cannot be represented in `DestType` (e.g. negative value cast to `u64`/`u8`, or overflow), the program prints `invalid cast` to `stderr` and exits with code `1`.
 
 ### Variables and Reassignment
 ```sub
@@ -75,6 +87,7 @@ var numbers: [3]i32 = [10, 20, 30];
 var length: u64 = message.len;
 ```
 
+- Array, slice, and pointer indexing (`arr[i]`, `s[i]`, `ptr[i]`) and `@slice(base, start, end)` bounds strictly require `u64` (or non-negative integer literals).
 - Out-of-bounds constant indices are rejected at compile time.
 - Dynamic array accesses perform runtime bounds checks and print `index out of bounds` to `stderr` and exit with code `1` on violation.
 

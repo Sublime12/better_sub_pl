@@ -23,15 +23,18 @@ const IfStmt = ast_pkg.IfStmt;
 const WhileStmt = ast_pkg.WhileStmt;
 const ReturnStmt = ast_pkg.ReturnStmt;
 const SliceExpr = ast_pkg.SliceExpr;
+const CastExpr = ast_pkg.CastExpr;
 const SemaResult = sema_pkg.SemaResult;
 
 const I32_TYPE_ID = sema_pkg.I32_TYPE_ID;
+const U8_TYPE_ID = sema_pkg.U8_TYPE_ID;
 const I64_TYPE_ID = sema_pkg.I64_TYPE_ID;
 const U64_TYPE_ID = sema_pkg.U64_TYPE_ID;
 const BOOL_TYPE_ID = sema_pkg.BOOL_TYPE_ID;
 
 const parse = parser_pkg.parse;
 const sema = sema_pkg.sema;
+const is_untyped_int = sema_pkg.is_untyped_int;
 
 const assert = std.debug.assert;
 const panic = std.debug.panic;
@@ -45,6 +48,8 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !voi
         \\.section .rodata
         \\.L_bounds_err_msg:
         \\  .ascii "index out of bounds\n"
+        \\.L_cast_err_msg:
+        \\  .ascii "invalid cast\n"
         \\
         \\.text
         \\_start:
@@ -57,6 +62,15 @@ pub fn gen(alloc: Allocator, w: *Writer, ast: Ast, sema_result: SemaResult) !voi
         \\  mov edi, 2
         \\  lea rsi, [rip + .L_bounds_err_msg]
         \\  mov edx, 20
+        \\  syscall
+        \\  mov eax, 60
+        \\  mov edi, 1
+        \\  syscall
+        \\__cast_check_fail:
+        \\  mov eax, 1
+        \\  mov edi, 2
+        \\  lea rsi, [rip + .L_cast_err_msg]
+        \\  mov edx, 13
         \\  syscall
         \\  mov eax, 60
         \\  mov edi, 1
@@ -193,18 +207,18 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
             I32_TYPE_ID,
         .bool_ => BOOL_TYPE_ID,
         .unary => |unary| switch (unary.operator) {
-            .negate => {
-                const operand_type_id = resolve_expr_type_id(unary.operand.*, var_types, sema_result);
-                return if (operand_type_id == I64_TYPE_ID or operand_type_id == U64_TYPE_ID) I64_TYPE_ID else I32_TYPE_ID;
-            },
+            .negate => resolve_expr_type_id(unary.operand.*, var_types, sema_result),
             .not_ => BOOL_TYPE_ID,
         },
         .binary => |binary| switch (binary.operator) {
             .add, .subtract, .multiply, .divide, .modulo => {
+                const left_untyped = is_untyped_int(binary.left.*);
+                const right_untyped = is_untyped_int(binary.right.*);
+                if (!left_untyped) return resolve_expr_type_id(binary.left.*, var_types, sema_result);
+                if (!right_untyped) return resolve_expr_type_id(binary.right.*, var_types, sema_result);
                 const left_type_id = resolve_expr_type_id(binary.left.*, var_types, sema_result);
                 const right_type_id = resolve_expr_type_id(binary.right.*, var_types, sema_result);
                 if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
-                if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
                 return I32_TYPE_ID;
             },
             else => BOOL_TYPE_ID,
@@ -269,6 +283,8 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
                 else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
+        .cast => |cast_expr| sema_result.resolve_type_expr(cast_expr.target_type) orelse
+            panic("cast target type not found in codegen", .{}),
         .address_of => |address_of| {
             const operand_type_id = resolve_expr_type_id(address_of.operand.*, var_types, sema_result);
             return sema_result.lookup_pointer_type(operand_type_id) orelse
@@ -293,18 +309,18 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
             I32_TYPE_ID,
         .bool_ => BOOL_TYPE_ID,
         .unary => |unary| switch (unary.operator) {
-            .negate => {
-                const operand_type_id = resolve_context_expr_type_id(context, unary.operand.*);
-                return if (operand_type_id == I64_TYPE_ID or operand_type_id == U64_TYPE_ID) I64_TYPE_ID else I32_TYPE_ID;
-            },
+            .negate => resolve_context_expr_type_id(context, unary.operand.*),
             .not_ => BOOL_TYPE_ID,
         },
         .binary => |binary| switch (binary.operator) {
             .add, .subtract, .multiply, .divide, .modulo => {
+                const left_untyped = is_untyped_int(binary.left.*);
+                const right_untyped = is_untyped_int(binary.right.*);
+                if (!left_untyped) return resolve_context_expr_type_id(context, binary.left.*);
+                if (!right_untyped) return resolve_context_expr_type_id(context, binary.right.*);
                 const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
                 const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
                 if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
-                if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
                 return I32_TYPE_ID;
             },
             else => BOOL_TYPE_ID,
@@ -369,6 +385,8 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
                 else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
+        .cast => |cast_expr| context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
+            panic("cast target type not found in codegen", .{}),
         .address_of => |address_of| {
             const operand_type_id = resolve_context_expr_type_id(context, address_of.operand.*);
             return context.sema_result.lookup_pointer_type(operand_type_id) orelse
@@ -600,6 +618,9 @@ fn calculate_rax_expr_stack_size(
         .unary => |unary| {
             current = calculate_rax_expr_stack_size(unary.operand.*, var_types, sema_result, current);
         },
+        .cast => |cast_expr| {
+            current = calculate_rax_expr_stack_size(cast_expr.operand.*, var_types, sema_result, current);
+        },
         .binary => |binary| {
             current = calculate_rax_expr_stack_size(binary.left.*, var_types, sema_result, current);
             current = calculate_rax_expr_stack_size(binary.right.*, var_types, sema_result, current);
@@ -703,7 +724,7 @@ fn calculate_store_expr_stack_size(
         .address_of => |address_of| {
             current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, sema_result, current);
         },
-        .unary, .binary => {
+        .unary, .binary, .cast => {
             current = calculate_rax_expr_stack_size(expr, var_types, sema_result, current);
         },
         .fn_call => |fn_call| {
@@ -821,7 +842,7 @@ fn calculate_block_stack_size(
                     .slice_expr => |slice_expr| {
                         current = calculate_slice_expr_stack_size(slice_expr, var_types.items, sema_result, current);
                     },
-                    .unary, .binary, .address_of, .deref => {
+                    .unary, .binary, .cast, .address_of, .deref => {
                         current = calculate_rax_expr_stack_size(no_assign.rvalue, var_types.items, sema_result, current);
                     },
                     else => {},
@@ -967,7 +988,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                 switch (no_assign.rvalue.as) {
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, null),
                     .slice_expr => |slice_expr| try gen_slice_expr_to_rax_rdx(context, w, slice_expr),
-                    .unary, .binary, .address_of, .deref => try gen_expr_to_rax(context, w, no_assign.rvalue),
+                    .unary, .binary, .cast, .address_of, .deref => try gen_expr_to_rax(context, w, no_assign.rvalue),
                     .arith, .bool_, .str, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(no_assign.rvalue.as)},
@@ -1259,7 +1280,7 @@ fn gen_store_expr_at(
                 print(w, ", {s}\n", .{register_for_size(destination_type.size)});
             }
         },
-        .unary, .binary, .address_of => {
+        .unary, .binary, .cast, .address_of => {
             try gen_expr_to_rax(context, w, expr);
             print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
             destination.write_operand(w);
@@ -1496,7 +1517,7 @@ fn gen_store_expr_to_saved_address(
                 });
             }
         },
-        .unary, .binary, .address_of => {
+        .unary, .binary, .cast, .address_of => {
             try gen_expr_to_rax(context, w, expr);
             print(w, "  mov rcx, qword ptr [rsp]\n", .{});
             print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
@@ -2041,6 +2062,9 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         .unary => |unary| {
             try gen_unary_expr_to_rax(context, w, unary);
         },
+        .cast => |cast_expr| {
+            try gen_cast_expr_to_rax(context, w, cast_expr);
+        },
         .binary => |binary| {
             try gen_binary_expr_to_rax(context, w, binary);
         },
@@ -2056,12 +2080,62 @@ fn gen_unary_expr_to_rax(context: *CodegenContext, w: *Writer, unary: UnaryExpr)
     }
 }
 
+fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExpr) error{OutOfMemory}!void {
+    try gen_expr_to_rax(context, w, cast_expr.operand.*);
+    const source_type_id = resolve_context_expr_type_id(context, cast_expr.operand.*);
+    const destination_type_id = context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
+        panic("cast target type not found in codegen", .{});
+
+    if (source_type_id == destination_type_id) return;
+
+    switch (destination_type_id) {
+        U8_TYPE_ID => {
+            print(w, "  cmp rax, 255\n", .{});
+            print(w, "  ja __cast_check_fail\n", .{});
+        },
+        I32_TYPE_ID => switch (source_type_id) {
+            U8_TYPE_ID => {},
+            I64_TYPE_ID => {
+                print(w, "  movsxd rcx, eax\n", .{});
+                print(w, "  cmp rax, rcx\n", .{});
+                print(w, "  jne __cast_check_fail\n", .{});
+            },
+            U64_TYPE_ID => {
+                print(w, "  cmp rax, 2147483647\n", .{});
+                print(w, "  ja __cast_check_fail\n", .{});
+            },
+            else => {},
+        },
+        I64_TYPE_ID => switch (source_type_id) {
+            U8_TYPE_ID, I32_TYPE_ID => {},
+            U64_TYPE_ID => {
+                print(w, "  test rax, rax\n", .{});
+                print(w, "  js __cast_check_fail\n", .{});
+            },
+            else => {},
+        },
+        U64_TYPE_ID => switch (source_type_id) {
+            U8_TYPE_ID => {},
+            I32_TYPE_ID, I64_TYPE_ID => {
+                print(w, "  test rax, rax\n", .{});
+                print(w, "  js __cast_check_fail\n", .{});
+            },
+            else => {},
+        },
+        else => panic("unsupported @cast destination type in codegen", .{}),
+    }
+}
+
 fn is_unsigned_binary(context: *const CodegenContext, binary: BinaryExpr) bool {
-    const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
-    const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
-    return (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) and
-        left_type_id != I64_TYPE_ID and
-        right_type_id != I64_TYPE_ID;
+    const left_untyped = is_untyped_int(binary.left.*);
+    const right_untyped = is_untyped_int(binary.right.*);
+    const operand_type_id: TypeId = if (!left_untyped)
+        resolve_context_expr_type_id(context, binary.left.*)
+    else if (!right_untyped)
+        resolve_context_expr_type_id(context, binary.right.*)
+    else
+        return false;
+    return operand_type_id == U64_TYPE_ID or operand_type_id == U8_TYPE_ID;
 }
 
 fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryExpr) error{OutOfMemory}!void {
@@ -2108,6 +2182,14 @@ fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryEx
     print(w, "  add rsp, 16\n", .{});
 
     const is_unsigned = is_unsigned_binary(context, binary);
+    const left_untyped = is_untyped_int(binary.left.*);
+    const right_untyped = is_untyped_int(binary.right.*);
+    const arithmetic_result_type_id: ?TypeId = if (!left_untyped)
+        resolve_context_expr_type_id(context, binary.left.*)
+    else if (!right_untyped)
+        resolve_context_expr_type_id(context, binary.right.*)
+    else
+        null;
 
     switch (binary.operator) {
         .add => print(w, "  add rax, rcx\n", .{}),
@@ -2163,6 +2245,17 @@ fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryEx
             print(w, "  movzx eax, al\n", .{});
         },
         .and_, .or_ => unreachable,
+    }
+
+    switch (binary.operator) {
+        .add, .subtract, .multiply, .divide, .modulo => {
+            if (arithmetic_result_type_id == U8_TYPE_ID) {
+                print(w, "  movzx eax, al\n", .{});
+            } else if (arithmetic_result_type_id == I32_TYPE_ID) {
+                print(w, "  movsxd rax, eax\n", .{});
+            }
+        },
+        else => {},
     }
 }
 
@@ -2427,7 +2520,7 @@ test "codegen array string init and dynamic indexing" {
         \\fn main() {
         \\    var message: [2]u8 = "Hi";
         \\    var numbers: [2]i32 = [10, 20];
-        \\    var index: i32 = 1;
+        \\    var index: u64 = 1;
         \\    put_char(message[0]);
         \\    if numbers[index] {
         \\        put_char(message[index]);
@@ -2533,8 +2626,8 @@ test "codegen dynamic array reassignment preserves destination address" {
         \\}
         \\fn main() {
         \\    var values: [2]i32 = [10, 20];
-        \\    var left: i32 = 0;
-        \\    var right: i32 = 1;
+        \\    var left: u64 = 0;
+        \\    var right: u64 = 1;
         \\    values[left] = values[right];
         \\
         \\    var entries: [2]Entry = [
@@ -2571,7 +2664,7 @@ test "codegen arithmetic, unary, comparison, and short-circuit operators" {
         \\    var a: i32 = (10 + 5) * 2 - 6 / 3 + 7 % 4;
         \\    var b: i32 = -a;
         \\    var letters: [3]u8 = "ABC";
-        \\    var index: i32 = 1;
+        \\    var index: u64 = 1;
         \\    a = a + 1;
         \\    letters[index] = letters[index] + 1;
         \\    if b < a and !false or (a != 0) {
@@ -2715,7 +2808,7 @@ test "codegen slices, @slice, and runtime bounds checks" {
         \\}
         \\fn main() {
         \\    var bytes: [4]u8 = "ABCD";
-        \\    var index: i32 = 2;
+        \\    var index: u64 = 2;
         \\    put_char(bytes[index]);
         \\    var sub: []u8 = @slice(bytes, 1, 3);
         \\    emit_first(sub);
@@ -2730,4 +2823,35 @@ test "codegen slices, @slice, and runtime bounds checks" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rdx, rcx\n  ja __bounds_check_fail\n  cmp rax, rdx\n  ja __bounds_check_fail\n") != null);
     // Slice indexing checks against runtime slice.len saved at [rsp + 8]
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, qword ptr [rsp + 8]\n  jae __bounds_check_fail\n") != null);
+}
+
+test "codegen @cast runtime range checks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var a: i32 = 65;
+        \\    var b: u8 = @cast(u8, a);
+        \\    var c: u64 = @cast(u64, a);
+        \\    var d: i64 = @cast(i64, c);
+        \\    var e: i32 = @cast(i32, d);
+        \\    var f: i32 = @cast(i32, c);
+        \\    put_char(b);
+        \\    if e == f {
+        \\        put_char(66);
+        \\    }
+        \\}
+    );
+
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "__cast_check_fail:\n") != null);
+    // i32 -> u8 checks unsigned <= 255
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, 255\n  ja __cast_check_fail\n") != null);
+    // i32 -> u64 and u64 -> i64 check sign bit
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  test rax, rax\n  js __cast_check_fail\n") != null);
+    // i64 -> i32 checks sign-extension round-trip
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsxd rcx, eax\n  cmp rax, rcx\n  jne __cast_check_fail\n") != null);
+    // u64 -> i32 checks unsigned <= 2147483647
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, 2147483647\n  ja __cast_check_fail\n") != null);
 }

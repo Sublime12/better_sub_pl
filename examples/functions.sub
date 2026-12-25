@@ -18,7 +18,7 @@ fn is_enabled(code: i32) bool {
     return false;
 }
 
-fn select_index(use_second: bool) i32 {
+fn select_index(use_second: bool) u64 {
     if use_second {
         return 1;
     }
@@ -53,7 +53,7 @@ fn make_pair(first: u8, second: u8) [2]u8 {
     return [first, second];
 }
 
-fn emit_pair(pair: [2]u8, index: i32) {
+fn emit_pair(pair: [2]u8, index: u64) {
     put_char(pair[index]);
 }
 
@@ -136,7 +136,7 @@ fn main() {
     first_letter = pick_char(false, 88, 80);
     put_char(first_letter);
 
-    var slot: i32 = 2;
+    var slot: u64 = 2;
     letters[slot] = pick_char(true, 81, 88);
     put_char(letters[slot]);
 
@@ -144,15 +144,15 @@ fn main() {
         @Packet{ .letter = 88, .count = 0, .active = false },
         @Packet{ .letter = 88, .count = 0, .active = false },
     ];
-    var packet_index: i32 = 1;
+    var packet_index: u64 = 1;
     packets[packet_index] = make_packet(82, 1, true);
     forward_packet(packets[packet_index]);
 
-    put_char(65 + sum_up_to(5) + 3);
-    put_char(60 + factorial(4));
+    put_char(@cast(u8, 65 + sum_up_to(5) + 3));
+    put_char(@cast(u8, 60 + factorial(4)));
 
     var base: u8 = 40;
-    var coerced_letter: u8 = add(base, 45);
+    var coerced_letter: u8 = @cast(u8, add(@cast(i32, base), 45));
     put_char(coerced_letter);
 }
 

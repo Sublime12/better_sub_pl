@@ -45,8 +45,8 @@ fn main() {
     letters = backup;
     put_char(letters[1]);
 
-    var left_index: i32 = 0;
-    var right_index: i32 = 2;
+    var left_index: u64 = 0;
+    var right_index: u64 = 2;
     letters[left_index] = letters[right_index];
     put_char(letters[0]);
 
@@ -54,15 +54,15 @@ fn main() {
         "RS",
         "TU",
     ];
-    var row: i32 = 1;
-    var column: u8 = 0;
+    var row: u64 = 1;
+    var column: u64 = 0;
     grid[row][column] = 86;
     put_char(grid[1][0]);
 
     grid[row] = "WX";
     put_char(grid[1][1]);
 
-    var zero: i32 = 0;
+    var zero: u64 = 0;
     grid[zero] = grid[row];
     put_char(grid[0][0]);
 
@@ -97,7 +97,7 @@ fn main() {
         "67890",
     ];
     var template: [5]u8 = "Hello";
-    var target_word: i32 = 1;
+    var target_word: u64 = 1;
     words[target_word] = template;
     put_char(words[1][0]);
     put_char(words[1][4]);

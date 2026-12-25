@@ -97,7 +97,7 @@ pub fn main(init: std.process.Init) !void {
                 SemaErr.DuplicateFunction => std.debug.print("duplicate function\n", .{}),
                 SemaErr.OutOfMemory => return SemaErr.OutOfMemory,
             }
-            return;
+            std.process.exit(1);
         };
     }
 

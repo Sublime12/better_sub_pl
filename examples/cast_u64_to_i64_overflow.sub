@@ -1,3 +1,8 @@
+fn put_char(c: u8) {
+    var ch: u8 = c;
+    #write(1, &ch, 1);
+}
+
 fn main() {
     var zero: u64 = 0;
     var huge: u64 = zero - 1;

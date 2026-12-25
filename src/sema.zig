@@ -12,7 +12,6 @@ const Lexer = lexer_pkg.Lexer;
 const Ast = ast_pkg.Ast;
 const FnDecl = ast_pkg.FnDecl;
 const StructDecl = ast_pkg.StructDecl;
-const Arg = ast_pkg.Arg;
 const FnInfoDecl = ast_pkg.FnSignDecl;
 const Expr = ast_pkg.Expr;
 const TypeExpr = ast_pkg.TypeExpr;
@@ -30,9 +29,95 @@ pub const BOOL_TYPE_ID: TypeId = 2;
 pub const I64_TYPE_ID: TypeId = 3;
 pub const U64_TYPE_ID: TypeId = 4;
 
+pub const SyscallType = enum {
+    i32,
+    i64,
+    u64,
+    u8_ptr,
+};
+
+pub const SyscallSpec = struct {
+    name: []const u8,
+    number: u64,
+    param_types: []const SyscallType,
+    return_type: ?SyscallType,
+};
+
+pub const SYSCALL_SPECS = [_]SyscallSpec{
+    .{
+        .name = "read",
+        .number = 0,
+        .param_types = &.{ .i32, .u8_ptr, .u64 },
+        .return_type = .i64,
+    },
+    .{
+        .name = "write",
+        .number = 1,
+        .param_types = &.{ .i32, .u8_ptr, .u64 },
+        .return_type = .i64,
+    },
+    .{
+        .name = "open",
+        .number = 2,
+        .param_types = &.{ .u8_ptr, .i32, .i32 },
+        .return_type = .i32,
+    },
+    .{
+        .name = "close",
+        .number = 3,
+        .param_types = &.{.i32},
+        .return_type = .i32,
+    },
+    .{
+        .name = "mmap",
+        .number = 9,
+        .param_types = &.{ .u64, .u64, .i32, .i32, .i32, .i64 },
+        .return_type = .u8_ptr,
+    },
+    .{
+        .name = "munmap",
+        .number = 11,
+        .param_types = &.{ .u8_ptr, .u64 },
+        .return_type = .i32,
+    },
+    .{
+        .name = "exit",
+        .number = 60,
+        .param_types = &.{.i32},
+        .return_type = null,
+    },
+};
+
+pub fn lookup_syscall(name: []const u8) ?SyscallSpec {
+    for (SYSCALL_SPECS) |spec| {
+        if (std.mem.eql(u8, spec.name, name)) return spec;
+    }
+    return null;
+}
+
+pub fn lookup_syscall_type(sema_result: SemaResult, syscall_type: SyscallType) TypeId {
+    return switch (syscall_type) {
+        .i32 => I32_TYPE_ID,
+        .i64 => I64_TYPE_ID,
+        .u64 => U64_TYPE_ID,
+        .u8_ptr => sema_result.lookup_pointer_type(U8_TYPE_ID) orelse
+            std.debug.panic("*u8 type not registered in sema", .{}),
+    };
+}
+
+fn resolve_syscall_type(result: *SemaResult, alloc: Allocator, syscall_type: SyscallType) SemaErr!TypeId {
+    return switch (syscall_type) {
+        .i32 => I32_TYPE_ID,
+        .i64 => I64_TYPE_ID,
+        .u64 => U64_TYPE_ID,
+        .u8_ptr => try result.intern_pointer_type(alloc, U8_TYPE_ID),
+    };
+}
+
 pub const SemaErr = error{
     OutOfMemory,
     CallUnknownFunction,
+    UnknownSyscall,
     UndeclaredVar,
     UnknownType,
     DuplicateType,
@@ -251,7 +336,6 @@ pub fn sema(
     var result = SemaResult.init();
 
     try register_common_types(alloc, &result.types);
-    try register_common_fns(alloc, &result.fn_names);
 
     var pending_structs: std.ArrayList(PendingStruct) = .empty;
     defer pending_structs.deinit(alloc);
@@ -876,9 +960,9 @@ fn check_condition_expr(
             },
             .primitive => {},
         }
-    } else if (expr.as == .fn_call) {
+    } else if (expr.as == .fn_call or expr.as == .syscall) {
         print_error_line(
-            "cannot use void function call as condition",
+            "cannot use void call as condition",
             .{},
             expr.file_path,
             expr.file_content,
@@ -918,7 +1002,7 @@ fn is_valid_lvalue(
             }
             return false;
         },
-        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init, .slice_expr, .cast, .address_of => false,
+        .arith, .bool_, .unary, .binary, .str, .fn_call, .syscall, .struct_init, .array_init, .slice_expr, .cast, .address_of => false,
     };
 }
 
@@ -980,7 +1064,7 @@ fn is_assignable(
     if (value_type_id) |resolved_value_type_id| {
         return resolved_value_type_id == target_type_id;
     }
-    if (value_expr.as == .fn_call) {
+    if (value_expr.as == .fn_call or value_expr.as == .syscall) {
         return false;
     }
     return true;
@@ -1020,6 +1104,36 @@ fn sema_expr(
             }
             if (fn_sign.return_type) |return_type| {
                 return try result.resolve_or_create_type(alloc, return_type);
+            }
+            return null;
+        },
+        .syscall => |syscall_expr| {
+            const spec = lookup_syscall(syscall_expr.name) orelse {
+                print_error_line(
+                    "unknown syscall: #{s}",
+                    .{syscall_expr.name},
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.UnknownSyscall;
+            };
+            if (syscall_expr.args.items.len != spec.param_types.len) {
+                print_error_line(
+                    "syscall '#{s}' expects {} arguments, found {}",
+                    .{ syscall_expr.name, spec.param_types.len, syscall_expr.args.items.len },
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.ArgumentCountMismatch;
+            }
+            for (syscall_expr.args.items, spec.param_types) |argument_expr, parameter_type| {
+                const expected_type_id = try resolve_syscall_type(result, alloc, parameter_type);
+                try validate_value_for_type(alloc, expected_type_id, argument_expr, decl_vars, result);
+            }
+            if (spec.return_type) |return_type| {
+                return try resolve_syscall_type(result, alloc, return_type);
             }
             return null;
         },
@@ -1593,17 +1707,6 @@ fn register_common_types(alloc: Allocator, types: *std.ArrayList(Type)) !void {
     });
 }
 
-fn register_common_fns(alloc: Allocator, fn_names: *std.ArrayList(FnInfoDecl)) !void {
-    var args: std.ArrayList(Arg) = .empty;
-    try args.append(alloc, .{ .name = "c", .type_ = TypeExpr.create_builtin("u8") });
-
-    try fn_names.append(alloc, .{
-        .name = "put_char",
-        .args = args,
-        .return_type = null,
-    });
-}
-
 fn lookup_var(vars: []const VarInfo, needle: []const u8) ?VarInfo {
     var i: usize = vars.len;
     while (i > 0) {
@@ -1692,14 +1795,14 @@ test "sema rejects invalid struct definitions and uses" {
         \\struct Point { x: i32 }
         \\fn main() {
         \\    var p: Point = @Point{ .x = 1 };
-        \\    put_char(p.z);
+        \\    var z: i32 = p.z;
         \\}
     ));
 
     try std.testing.expectError(SemaErr.NotAStruct, test_run_sema(alloc,
         \\fn main() {
         \\    var x: i32 = 1;
-        \\    put_char(x.foo);
+        \\    var f: i32 = x.foo;
         \\}
     ));
 
@@ -1716,7 +1819,7 @@ test "sema rejects invalid struct definitions and uses" {
         \\fn main() {
         \\    var a: A = @A{ .x = 1 };
         \\    if a {
-        \\        put_char(65);
+        \\        #exit(0);
         \\    }
         \\}
     ));
@@ -1734,7 +1837,8 @@ test "sema array types, struct fields, and validation errors" {
         \\}
         \\fn main() {
         \\    var buf: Buffer = @Buffer{ .data = "Hello", .count = 5 };
-        \\    put_char(buf.data[0]);
+        \\    var first: u8 = buf.data[0];
+        \\    #write(1, &first, 1);
         \\}
     );
 
@@ -1771,14 +1875,14 @@ test "sema array types, struct fields, and validation errors" {
     try std.testing.expectError(SemaErr.NotAnArray, test_run_sema(alloc,
         \\fn main() {
         \\    var x: i32 = 1;
-        \\    put_char(x[0]);
+        \\    var elem: i32 = x[0];
         \\}
     ));
 
     try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
         \\fn main() {
         \\    var a: [2]u8 = [65, 66];
-        \\    put_char(a[2]);
+        \\    var elem: u8 = a[2];
         \\}
     ));
 
@@ -1786,7 +1890,7 @@ test "sema array types, struct fields, and validation errors" {
         \\fn main() {
         \\    var a: [2]u8 = [65, 66];
         \\    var flag: bool = true;
-        \\    put_char(a[flag]);
+        \\    var elem: u8 = a[flag];
         \\}
     ));
 
@@ -1794,7 +1898,7 @@ test "sema array types, struct fields, and validation errors" {
         \\fn main() {
         \\    var a: [2]u8 = [65, 66];
         \\    if a {
-        \\        put_char(65);
+        \\        #exit(0);
         \\    }
         \\}
     ));
@@ -1819,7 +1923,7 @@ test "sema while loop, break, and continue" {
         \\                break;
         \\            }
         \\        }
-        \\        put_char(scoped);
+        \\        #write(1, &scoped, 1);
         \\        break;
         \\    }
         \\}
@@ -1831,7 +1935,7 @@ test "sema while loop, break, and continue" {
         \\        var scoped: u8 = 65;
         \\        break;
         \\    }
-        \\    put_char(scoped);
+        \\    var out: u8 = scoped;
         \\}
     ));
 
@@ -1951,8 +2055,9 @@ test "sema rejects invalid reassignments" {
     ));
 
     try std.testing.expectError(SemaErr.InvalidAssignmentTarget, test_run_sema(alloc,
+        \\fn helper(c: u8) {}
         \\fn main() {
-        \\    put_char(65) = 1;
+        \\    helper(65) = 1;
         \\}
     ));
 
@@ -2045,8 +2150,10 @@ test "sema operators and expressions validation" {
         \\    offset = offset + 1;
         \\    letters[offset] = letters[offset] + 1;
         \\    if same_bool {
-        \\        put_char(60 + 5);
-        \\        put_char(letters[offset - 1]);
+        \\        var out1: u8 = 60 + 5;
+        \\        var out2: u8 = letters[offset - 1];
+        \\        #write(1, &out1, 1);
+        \\        #write(1, &out2, 1);
         \\    }
         \\}
     );
@@ -2137,7 +2244,7 @@ test "sema operators and expressions validation" {
     try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
         \\fn main() {
         \\    var a: [2]u8 = [65, 66];
-        \\    put_char(a[-1]);
+        \\    var elem: u8 = a[-1];
         \\}
     ));
 }
@@ -2164,9 +2271,12 @@ test "sema validates function calls, returns, and duplicate declarations" {
         \\    }
         \\    var box_copy: Box = box;
         \\    box_copy.letter = 67;
-        \\    put_char(box.letter);
-        \\    put_char(box_copy.letter);
-        \\    put_char(bytes[0]);
+        \\    var a: u8 = box.letter;
+        \\    var b: u8 = box_copy.letter;
+        \\    var c: u8 = bytes[0];
+        \\    #write(1, &a, 1);
+        \\    #write(1, &b, 1);
+        \\    #write(1, &c, 1);
         \\}
         \\fn main() {
         \\    var ch: u8 = pick(true, 65, 66);
@@ -2207,10 +2317,11 @@ test "sema validates function calls, returns, and duplicate declarations" {
         \\fn main() {}
     ));
 
-    // Duplicate builtin function name
-    try std.testing.expectError(SemaErr.DuplicateFunction, test_run_sema(alloc,
-        \\fn put_char(c: u8) {}
-        \\fn main() {}
+    // put_char is no longer a builtin function
+    try std.testing.expectError(SemaErr.CallUnknownFunction, test_run_sema(alloc,
+        \\fn main() {
+        \\    put_char(65);
+        \\}
     ));
 
     // Too few arguments
@@ -2223,8 +2334,9 @@ test "sema validates function calls, returns, and duplicate declarations" {
 
     // Too many arguments
     try std.testing.expectError(SemaErr.ArgumentCountMismatch, test_run_sema(alloc,
+        \\fn single(a: u8) {}
         \\fn main() {
-        \\    put_char(65, 66);
+        \\    single(65, 66);
         \\}
     ));
 
@@ -2371,7 +2483,7 @@ test "sema i64, u64, mutable pointers, and immutability rules" {
         \\    var value: i32 = 1;
         \\    var pointer: *i32 = &value;
         \\    if pointer {
-        \\        put_char(65);
+        \\        #exit(0);
         \\    }
         \\}
     ));
@@ -2405,9 +2517,9 @@ test "sema slice types, slicing, coercion, properties, and validation errors" {
         \\    var numbers: []i32 = [1, 2, 3];
         \\    var result_slice: []u8 = fill_slice(bytes);
         \\    result_slice[0] = literal[0];
-        \\    put_char(head[0]);
+        \\    #write(1, head.ptr, head.len);
         \\    if array_len == 5 and numbers.len == 3 {
-        \\        put_char(full[0]);
+        \\        #write(1, full.ptr, full.len);
         \\    }
         \\}
     );
@@ -2488,7 +2600,7 @@ test "sema slice types, slicing, coercion, properties, and validation errors" {
     try std.testing.expectError(SemaErr.IndexOutOfBounds, test_run_sema(alloc,
         \\fn main() {
         \\    var s: []u8 = "abc";
-        \\    put_char(s[-1]);
+        \\    var elem: u8 = s[-1];
         \\}
     ));
 
@@ -2497,7 +2609,7 @@ test "sema slice types, slicing, coercion, properties, and validation errors" {
         \\fn main() {
         \\    var s: []u8 = "abc";
         \\    if s {
-        \\        put_char(65);
+        \\        #exit(0);
         \\    }
         \\}
     ));
@@ -2526,11 +2638,14 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
         \\    var back_byte: u8 = @cast(u8, unsigned64);
         \\    var bytes: [3]u8 = "ABC";
         \\    var idx: u64 = 1;
-        \\    put_char(bytes[idx]);
-        \\    put_char(bytes[@cast(u64, signed32)]);
+        \\    var b1: u8 = bytes[idx];
+        \\    var b2: u8 = bytes[@cast(u64, signed32)];
         \\    var sub: []u8 = @slice(bytes, idx, 3);
-        \\    put_char(sub[0]);
-        \\    put_char(back_byte);
+        \\    var b3: u8 = sub[0];
+        \\    #write(1, &b1, 1);
+        \\    #write(1, &b2, 1);
+        \\    #write(1, &b3, 1);
+        \\    #write(1, &back_byte, 1);
         \\}
     );
 
@@ -2585,7 +2700,7 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
         \\fn main() {
         \\    var bytes: [3]u8 = "ABC";
         \\    var idx: i32 = 0;
-        \\    put_char(bytes[idx]);
+        \\    var elem: u8 = bytes[idx];
         \\}
     ));
 
@@ -2593,7 +2708,7 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
         \\fn main() {
         \\    var bytes: []u8 = "ABC";
         \\    var idx: u8 = 0;
-        \\    put_char(bytes[idx]);
+        \\    var elem: u8 = bytes[idx];
         \\}
     ));
 
@@ -2638,6 +2753,64 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
         \\fn main() {
         \\    var x: i32 = 1;
         \\    var flag: bool = @cast(bool, x);
+        \\}
+    ));
+}
+
+test "sema linux syscalls validation" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Valid calls for all supported Linux syscalls
+    _ = try test_run_sema(alloc,
+        \\fn main() {
+        \\    var path: [2]u8 = [46, 0];
+        \\    var fd: i32 = #open(&path[0], 0, 0);
+        \\    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
+        \\    var read_bytes: i64 = #read(fd, mem, 16);
+        \\    var written: i64 = #write(1, mem, 16);
+        \\    var close_res: i32 = #close(fd);
+        \\    var unmap_res: i32 = #munmap(mem, 4096);
+        \\    if read_bytes >= 0 and written >= 0 and close_res == 0 and unmap_res == 0 {
+        \\        #exit(0);
+        \\    }
+        \\}
+    );
+
+    // Unknown syscall name
+    try std.testing.expectError(SemaErr.UnknownSyscall, test_run_sema(alloc,
+        \\fn main() {
+        \\    #not_a_syscall(1);
+        \\}
+    ));
+
+    // Wrong argument count
+    try std.testing.expectError(SemaErr.ArgumentCountMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    #write(1);
+        \\}
+    ));
+
+    // Wrong argument type
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var number: i32 = 65;
+        \\    #write(1, &number, 1);
+        \\}
+    ));
+
+    // Assigning void syscall (#exit) to a variable
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var code: i32 = #exit(0);
+        \\}
+    ));
+
+    // Using void syscall (#exit) as condition
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    if #exit(0) {}
         \\}
     ));
 }

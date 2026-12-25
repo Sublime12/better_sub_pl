@@ -10,7 +10,7 @@ const TestCase = struct {
 
 const test_cases = [_]TestCase{
     .{
-        .name = "helloworld put_char(65)",
+        .name = "helloworld #write syscall",
         .file_path = "examples/helloworld.sub",
         .expected_stdout = "A",
     },
@@ -40,7 +40,7 @@ const test_cases = [_]TestCase{
         .expected_stdout = "ABCAED",
     },
     .{
-        .name = "array byte hello world with put_char",
+        .name = "array byte hello world with #write",
         .file_path = "examples/array_hello_world.sub",
         .expected_stdout = "Hello world",
     },
@@ -132,6 +132,17 @@ const test_cases = [_]TestCase{
         .expected_stdout = "",
         .expected_stderr = "invalid cast\n",
         .expected_exit_code = 1,
+    },
+    .{
+        .name = "linux syscalls #write, #mmap, #munmap, #open, #read, #close, #exit",
+        .file_path = "examples/syscalls.sub",
+        .expected_stdout = "SYS:MMAPfn main() ",
+    },
+    .{
+        .name = "linux syscall #exit sets custom exit status",
+        .file_path = "examples/syscall_exit_code.sub",
+        .expected_stdout = "",
+        .expected_exit_code = 42,
     },
 };
 

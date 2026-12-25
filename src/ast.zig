@@ -297,6 +297,7 @@ const ExprTag = enum {
     unary,
     binary,
     fn_call,
+    syscall,
     str,
     var_,
     struct_init,
@@ -326,6 +327,24 @@ pub const Expr = struct {
     ) Expr {
         return .{
             .as = .{ .fn_call = .{
+                .name = name,
+                .args = args,
+            } },
+            .file_path = file_path,
+            .cursor = cursor,
+            .file_content = file_content,
+        };
+    }
+
+    pub fn create_syscall(
+        name: []const u8,
+        args: std.ArrayList(Expr),
+        file_path: []const u8,
+        cursor: Cursor,
+        file_content: []const u8,
+    ) Expr {
+        return .{
+            .as = .{ .syscall = .{
                 .name = name,
                 .args = args,
             } },
@@ -573,6 +592,7 @@ pub const Expr = struct {
         switch (self.as) {
             .str => |str| w.print("\"{s}\"", .{str}) catch unreachable,
             .fn_call => |fn_call| fn_call.print(w),
+            .syscall => |syscall_expr| syscall_expr.print(w),
             .var_ => |var_| w.print("{s}", .{var_}) catch unreachable,
             .arith => |arith| {
                 w.print("{}", .{arith.int_value}) catch unreachable;
@@ -600,6 +620,7 @@ pub const ExprAs = union(ExprTag) {
     unary: UnaryExpr,
     binary: BinaryExpr,
     fn_call: FnCallExpr,
+    syscall: SyscallExpr,
     str: []const u8,
     var_: []const u8,
     struct_init: StructInitExpr,
@@ -832,6 +853,24 @@ pub const FnCallExpr = struct {
         for (self.args.items, 0..) |arg, i| {
             arg.print(w);
             if (i < self.args.items.len - 1) {
+                w.print(", ", .{}) catch unreachable;
+            }
+        }
+        w.print(")", .{}) catch unreachable;
+    }
+};
+
+pub const SyscallExpr = struct {
+    const Self = @This();
+
+    name: []const u8,
+    args: std.ArrayList(Expr),
+
+    pub fn print(self: Self, w: *Writer) void {
+        w.print("#{s}(", .{self.name}) catch unreachable;
+        for (self.args.items, 0..) |arg, index| {
+            arg.print(w);
+            if (index < self.args.items.len - 1) {
                 w.print(", ", .{}) catch unreachable;
             }
         }

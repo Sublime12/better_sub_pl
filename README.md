@@ -4,6 +4,12 @@ A statically typed compiled programming language written in Zig (0.17.1) targeti
 
 ## Language Features
 
+### Comments
+Single-line comments start with `//`:
+```sub
+// this is a comment
+```
+
 ### Primitive Types & Strict Typing
 - `u8` (1-byte unsigned integer)
 - `i32` (4-byte signed integer)
@@ -96,13 +102,13 @@ Slices are fat pointers (`{ ptr: *T, len: u64 }`, 16 bytes, alignment 8) written
 
 ```sub
 var buffer: [5]u8 = "Hello";
-var full: []u8 = buffer;                # array-to-slice coercion
-var sub: []u8 = @slice(buffer, 1, 4);   # slice from array, slice, or pointer
-var lit: []u8 = "World";                # string literal coercion
-var nums: []i32 = [1, 2, 3];            # array literal coercion
+var full: []u8 = buffer;                // array-to-slice coercion
+var sub: []u8 = @slice(buffer, 1, 4);   // slice from array, slice, or pointer
+var lit: []u8 = "World";                // string literal coercion
+var nums: []i32 = [1, 2, 3];            // array literal coercion
 var ptr: *u8 = sub.ptr;
 var len: u64 = sub.len;
-sub[0] = 65;                            # elements are mutable
+sub[0] = 65;                            // elements are mutable
 ```
 
 - `@slice(base, start, end)` creates a slice from a `[N]T` array, `[]T` slice, or `*T` pointer with compile-time (for constants) and runtime bounds assertions.
@@ -123,6 +129,31 @@ increment(&x);
 
 - Taking `&param` of an immutable const-ref parameter is rejected.
 - Passing a `*T` parameter keeps the pointer binding itself immutable while allowing mutation through `ptr.*` and `ptr[i]`.
+
+### Linux x86-64 Syscalls (`#name(...)`)
+Built-in Linux x86-64 syscall intrinsics are invoked with `#name(args...)`, matching Linux syscall signatures directly (no hardcoded `put_char` builtin):
+
+| Syscall | # | Signature |
+|---|---:|---|
+| `#read` | 0 | `(fd: i32, buffer: *u8, count: u64) i64` |
+| `#write` | 1 | `(fd: i32, buffer: *u8, count: u64) i64` |
+| `#open` | 2 | `(pathname: *u8, flags: i32, mode: i32) i32` |
+| `#close` | 3 | `(fd: i32) i32` |
+| `#mmap` | 9 | `(addr: u64, length: u64, prot: i32, flags: i32, fd: i32, offset: i64) *u8` |
+| `#munmap` | 11 | `(addr: *u8, length: u64) i32` |
+| `#exit` | 60 | `(status: i32)` |
+
+```sub
+fn write_slice(fd: i32, data: []u8) i64 {
+    return #write(fd, data.ptr, data.len);
+}
+
+fn main() {
+    var msg: []u8 = "Hello!";
+    write_slice(1, msg);
+    #exit(0);
+}
+```
 
 ## Building and Running
 

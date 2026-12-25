@@ -510,6 +510,8 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
             }
         }
         return parse_struct_init_expr(l, alloc);
+    } else if (l.token == .hash) {
+        return parse_syscall_expr(l, alloc);
     } else if (l.token == .obracket) {
         return parse_array_init_expr(l, alloc);
     } else if (l.token == .str) {
@@ -643,6 +645,29 @@ fn parse_str(l: *Lexer) !Expr {
         cursor,
         l.content,
     );
+}
+
+fn parse_syscall_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    const cursor = l.previous_cursor;
+    l.eat(.hash);
+    l.expect(.id);
+    const syscall_name = l.name.as_str(l.content);
+    l.eat(.id);
+    l.eat(.oparen);
+
+    var args: std.ArrayList(Expr) = .empty;
+    while (l.token != .cparen) {
+        const arg = try parse_expr(l, alloc);
+        try args.append(alloc, arg);
+        if (l.token == .comma) {
+            l.eat(.comma);
+        } else {
+            l.expect(.cparen);
+        }
+    }
+    l.eat(.cparen);
+
+    return Expr.create_syscall(syscall_name, args, l.file_path, cursor, l.content);
 }
 
 fn parse_fn_call_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {

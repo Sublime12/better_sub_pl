@@ -75,6 +75,7 @@ pub fn main(init: std.process.Init) !void {
             switch (err) {
                 SemaErr.UndeclaredVar => std.debug.print("Call to undeclared var\n", .{}),
                 SemaErr.CallUnknownFunction => std.debug.print("unknowns function\n", .{}),
+                SemaErr.UnknownSyscall => std.debug.print("unknown syscall\n", .{}),
                 SemaErr.UnknownType => std.debug.print("unknown type\n", .{}),
                 SemaErr.DuplicateType => std.debug.print("duplicate type\n", .{}),
                 SemaErr.DuplicateField => std.debug.print("duplicate field\n", .{}),

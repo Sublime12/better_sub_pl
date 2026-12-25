@@ -1,3 +1,8 @@
+fn put_char(c: u8) {
+    var ch: u8 = c;
+    #write(1, &ch, 1);
+}
+
 struct Outer {
     inner: Inner,
     tag: u8,

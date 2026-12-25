@@ -29,13 +29,20 @@ const SemaResult = sema_pkg.SemaResult;
 
 const I32_TYPE_ID = sema_pkg.I32_TYPE_ID;
 const U8_TYPE_ID = sema_pkg.U8_TYPE_ID;
+const BOOL_TYPE_ID = sema_pkg.BOOL_TYPE_ID;
 const I64_TYPE_ID = sema_pkg.I64_TYPE_ID;
 const U64_TYPE_ID = sema_pkg.U64_TYPE_ID;
-const BOOL_TYPE_ID = sema_pkg.BOOL_TYPE_ID;
+const I8_TYPE_ID = sema_pkg.I8_TYPE_ID;
+const U16_TYPE_ID = sema_pkg.U16_TYPE_ID;
+const I16_TYPE_ID = sema_pkg.I16_TYPE_ID;
+const U32_TYPE_ID = sema_pkg.U32_TYPE_ID;
 
 const parse = parser_pkg.parse;
 const sema = sema_pkg.sema;
 const is_untyped_int = sema_pkg.is_untyped_int;
+const is_signed_integer_type = sema_pkg.is_signed_integer_type;
+const is_unsigned_integer_type = sema_pkg.is_unsigned_integer_type;
+const integer_bit_width = sema_pkg.integer_bit_width;
 const lookup_syscall = sema_pkg.lookup_syscall;
 const lookup_syscall_type = sema_pkg.lookup_syscall_type;
 
@@ -191,13 +198,21 @@ fn lookup_var_type_id(var_types: []const VarType, needle: []const u8) TypeId {
 fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: SemaResult) TypeId {
     return switch (expr.as) {
         .var_ => |var_name| lookup_var_type_id(var_types, var_name),
-        .arith => |arith| if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32))
+        .arith => |arith| if (arith.int_value > std.math.maxInt(i64))
+            U64_TYPE_ID
+        else if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32))
             I64_TYPE_ID
         else
             I32_TYPE_ID,
         .bool_ => BOOL_TYPE_ID,
         .unary => |unary| switch (unary.operator) {
-            .negate => resolve_expr_type_id(unary.operand.*, var_types, sema_result),
+            .negate => blk: {
+                const operand_type_id = resolve_expr_type_id(unary.operand.*, var_types, sema_result);
+                if (is_untyped_int(unary.operand.*) and operand_type_id == U64_TYPE_ID) {
+                    break :blk I64_TYPE_ID;
+                }
+                break :blk operand_type_id;
+            },
             .not_ => BOOL_TYPE_ID,
         },
         .binary => |binary| switch (binary.operator) {
@@ -208,6 +223,7 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
                 if (!right_untyped) return resolve_expr_type_id(binary.right.*, var_types, sema_result);
                 const left_type_id = resolve_expr_type_id(binary.left.*, var_types, sema_result);
                 const right_type_id = resolve_expr_type_id(binary.right.*, var_types, sema_result);
+                if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
                 if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
                 return I32_TYPE_ID;
             },
@@ -302,13 +318,21 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
     return switch (expr.as) {
         .var_ => |var_name| (get_var(context.vars.items, var_name) orelse
             panic("var {s} not found in codegen", .{var_name})).type_id,
-        .arith => |arith| if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32))
+        .arith => |arith| if (arith.int_value > std.math.maxInt(i64))
+            U64_TYPE_ID
+        else if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32))
             I64_TYPE_ID
         else
             I32_TYPE_ID,
         .bool_ => BOOL_TYPE_ID,
         .unary => |unary| switch (unary.operator) {
-            .negate => resolve_context_expr_type_id(context, unary.operand.*),
+            .negate => blk: {
+                const operand_type_id = resolve_context_expr_type_id(context, unary.operand.*);
+                if (is_untyped_int(unary.operand.*) and operand_type_id == U64_TYPE_ID) {
+                    break :blk I64_TYPE_ID;
+                }
+                break :blk operand_type_id;
+            },
             .not_ => BOOL_TYPE_ID,
         },
         .binary => |binary| switch (binary.operator) {
@@ -319,6 +343,7 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
                 if (!right_untyped) return resolve_context_expr_type_id(context, binary.right.*);
                 const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
                 const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
+                if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
                 if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
                 return I32_TYPE_ID;
             },
@@ -1059,8 +1084,16 @@ fn gen_return_stmt(
     print(w, "  jmp .L_fn_epilogue_{s}\n", .{context.fn_name});
 }
 
-fn fits_signed_i32(value: i64) bool {
+fn fits_signed_i32(value: i128) bool {
     return value >= std.math.minInt(i32) and value <= std.math.maxInt(i32);
+}
+
+fn gen_load_immediate_to_rax(w: *Writer, value: i128) void {
+    if (value > std.math.maxInt(i64)) {
+        print(w, "  movabs rax, {}\n", .{value});
+    } else {
+        print(w, "  mov rax, {}\n", .{value});
+    }
 }
 
 fn gen_store_slice_header_at(w: *Writer, destination: StackLocation, length: usize) void {
@@ -1102,7 +1135,7 @@ fn gen_store_expr_at(
     switch (expr.as) {
         .arith => |arith| {
             if (destination_type.size == 8 and !fits_signed_i32(arith.int_value)) {
-                print(w, "  mov rax, {}\n", .{arith.int_value});
+                gen_load_immediate_to_rax(w, arith.int_value);
                 print(w, "  mov qword ptr ", .{});
                 destination.write_operand(w);
                 print(w, ", rax\n", .{});
@@ -1333,7 +1366,7 @@ fn gen_store_expr_to_saved_address(
     switch (expr.as) {
         .arith => |arith| {
             if (destination_type.size == 8 and !fits_signed_i32(arith.int_value)) {
-                print(w, "  mov rax, {}\n", .{arith.int_value});
+                gen_load_immediate_to_rax(w, arith.int_value);
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
                 print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
             } else {
@@ -2026,28 +2059,69 @@ fn gen_while_stmt(context: *CodegenContext, w: *Writer, while_stmt: WhileStmt) e
     print(w, ".L_while_end_{}:\n", .{while_id});
 }
 
-fn gen_load_size_from_rbp_to_rax(w: *Writer, rbp_offset: usize, size: usize) void {
-    switch (size) {
-        1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{rbp_offset}),
-        4 => print(w, "  movsxd rax, dword ptr [rbp - {}]\n", .{rbp_offset}),
+fn gen_load_type_from_rbp_to_rax(w: *Writer, rbp_offset: usize, type_id: TypeId, sema_result: SemaResult) void {
+    const type_info = sema_result.get_type(type_id);
+    switch (type_info.size) {
+        1 => if (type_id == I8_TYPE_ID) {
+            print(w, "  movsx rax, byte ptr [rbp - {}]\n", .{rbp_offset});
+        } else {
+            print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{rbp_offset});
+        },
+        2 => if (type_id == I16_TYPE_ID) {
+            print(w, "  movsx rax, word ptr [rbp - {}]\n", .{rbp_offset});
+        } else {
+            print(w, "  movzx eax, word ptr [rbp - {}]\n", .{rbp_offset});
+        },
+        4 => if (type_id == I32_TYPE_ID) {
+            print(w, "  movsxd rax, dword ptr [rbp - {}]\n", .{rbp_offset});
+        } else {
+            print(w, "  mov eax, dword ptr [rbp - {}]\n", .{rbp_offset});
+        },
         8 => print(w, "  mov rax, qword ptr [rbp - {}]\n", .{rbp_offset}),
-        else => panic("load not defined for size {}", .{size}),
+        else => panic("load not defined for size {}", .{type_info.size}),
     }
 }
 
-fn gen_load_size_from_rcx_to_rax(w: *Writer, size: usize) void {
-    switch (size) {
-        1 => print(w, "  movzx eax, byte ptr [rcx]\n", .{}),
-        4 => print(w, "  movsxd rax, dword ptr [rcx]\n", .{}),
+fn gen_load_type_from_rcx_to_rax(w: *Writer, type_id: TypeId, sema_result: SemaResult) void {
+    const type_info = sema_result.get_type(type_id);
+    switch (type_info.size) {
+        1 => if (type_id == I8_TYPE_ID) {
+            print(w, "  movsx rax, byte ptr [rcx]\n", .{});
+        } else {
+            print(w, "  movzx eax, byte ptr [rcx]\n", .{});
+        },
+        2 => if (type_id == I16_TYPE_ID) {
+            print(w, "  movsx rax, word ptr [rcx]\n", .{});
+        } else {
+            print(w, "  movzx eax, word ptr [rcx]\n", .{});
+        },
+        4 => if (type_id == I32_TYPE_ID) {
+            print(w, "  movsxd rax, dword ptr [rcx]\n", .{});
+        } else {
+            print(w, "  mov eax, dword ptr [rcx]\n", .{});
+        },
         8 => print(w, "  mov rax, qword ptr [rcx]\n", .{}),
-        else => panic("load not defined for size {}", .{size}),
+        else => panic("load not defined for size {}", .{type_info.size}),
+    }
+}
+
+fn gen_normalize_integer_in_rax(w: *Writer, type_id: TypeId) void {
+    switch (type_id) {
+        U8_TYPE_ID => print(w, "  movzx eax, al\n", .{}),
+        I8_TYPE_ID => print(w, "  movsx rax, al\n", .{}),
+        U16_TYPE_ID => print(w, "  movzx eax, ax\n", .{}),
+        I16_TYPE_ID => print(w, "  movsx rax, ax\n", .{}),
+        U32_TYPE_ID => print(w, "  mov eax, eax\n", .{}),
+        I32_TYPE_ID => print(w, "  movsxd rax, eax\n", .{}),
+        U64_TYPE_ID, I64_TYPE_ID => {},
+        else => {},
     }
 }
 
 fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOfMemory}!void {
     switch (expr.as) {
         .arith => |arith| {
-            print(w, "  mov rax, {}\n", .{arith.int_value});
+            gen_load_immediate_to_rax(w, arith.int_value);
         },
         .bool_ => |bool_expr| {
             const value: u8 = if (bool_expr.value) 1 else 0;
@@ -2084,12 +2158,10 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
                 },
                 .struct_ => {
                     if (try_resolve_static_lvalue(context, expr)) |location| {
-                        const type_info = context.sema_result.get_type(location.type_id);
-                        gen_load_size_from_rbp_to_rax(w, location.rbp_offset, type_info.size);
+                        gen_load_type_from_rbp_to_rax(w, location.rbp_offset, location.type_id, context.sema_result);
                     } else {
                         const type_id = try gen_lvalue_address_to_rcx(context, w, expr);
-                        const type_info = context.sema_result.get_type(type_id);
-                        gen_load_size_from_rcx_to_rax(w, type_info.size);
+                        gen_load_type_from_rcx_to_rax(w, type_id, context.sema_result);
                     }
                 },
                 else => panic("field_access on unsupported type {s}", .{base_type.name}),
@@ -2097,12 +2169,10 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         },
         .var_, .index_access, .deref => {
             if (try_resolve_static_lvalue(context, expr)) |location| {
-                const type_info = context.sema_result.get_type(location.type_id);
-                gen_load_size_from_rbp_to_rax(w, location.rbp_offset, type_info.size);
+                gen_load_type_from_rbp_to_rax(w, location.rbp_offset, location.type_id, context.sema_result);
             } else {
                 const type_id = try gen_lvalue_address_to_rcx(context, w, expr);
-                const type_info = context.sema_result.get_type(type_id);
-                gen_load_size_from_rcx_to_rax(w, type_info.size);
+                gen_load_type_from_rcx_to_rax(w, type_id, context.sema_result);
             }
         },
         .address_of => |address_of| {
@@ -2131,7 +2201,7 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
                 fn_call,
                 .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
             );
-            gen_load_size_from_rbp_to_rax(w, temporary_offset, return_type.size);
+            gen_load_type_from_rbp_to_rax(w, temporary_offset, return_type_id, context.sema_result);
         },
         .unary => |unary| {
             try gen_unary_expr_to_rax(context, w, unary);
@@ -2152,7 +2222,13 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
 fn gen_unary_expr_to_rax(context: *CodegenContext, w: *Writer, unary: UnaryExpr) error{OutOfMemory}!void {
     try gen_expr_to_rax(context, w, unary.operand.*);
     switch (unary.operator) {
-        .negate => print(w, "  neg rax\n", .{}),
+        .negate => {
+            print(w, "  neg rax\n", .{});
+            if (!is_untyped_int(unary.operand.*)) {
+                const operand_type_id = resolve_context_expr_type_id(context, unary.operand.*);
+                gen_normalize_integer_in_rax(w, operand_type_id);
+            }
+        },
         .not_ => print(w, "  xor eax, 1\n", .{}),
     }
 }
@@ -2203,41 +2279,68 @@ fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExp
         return;
     }
 
-    switch (destination_type_id) {
-        U8_TYPE_ID => {
-            print(w, "  cmp rax, 255\n", .{});
-            print(w, "  ja __cast_check_fail\n", .{});
-        },
-        I32_TYPE_ID => switch (source_type_id) {
-            U8_TYPE_ID => {},
-            I64_TYPE_ID => {
-                print(w, "  movsxd rcx, eax\n", .{});
+    const source_signed = is_signed_integer_type(source_type_id);
+    const destination_signed = is_signed_integer_type(destination_type_id);
+    const source_bits = integer_bit_width(source_type_id);
+    const destination_bits = integer_bit_width(destination_type_id);
+
+    if (!destination_signed) {
+        if (destination_type_id == U64_TYPE_ID) {
+            if (source_signed) {
+                print(w, "  test rax, rax\n", .{});
+                print(w, "  js __cast_check_fail\n", .{});
+            }
+        } else if (source_signed or source_bits > destination_bits) {
+            switch (destination_type_id) {
+                U8_TYPE_ID => {
+                    print(w, "  cmp rax, 255\n", .{});
+                    print(w, "  ja __cast_check_fail\n", .{});
+                },
+                U16_TYPE_ID => {
+                    print(w, "  cmp rax, 65535\n", .{});
+                    print(w, "  ja __cast_check_fail\n", .{});
+                },
+                U32_TYPE_ID => {
+                    print(w, "  mov ecx, 4294967295\n", .{});
+                    print(w, "  cmp rax, rcx\n", .{});
+                    print(w, "  ja __cast_check_fail\n", .{});
+                },
+                else => unreachable,
+            }
+        }
+    } else {
+        if (source_signed) {
+            if (source_bits > destination_bits) {
+                switch (destination_type_id) {
+                    I8_TYPE_ID => print(w, "  movsx rcx, al\n", .{}),
+                    I16_TYPE_ID => print(w, "  movsx rcx, ax\n", .{}),
+                    I32_TYPE_ID => print(w, "  movsxd rcx, eax\n", .{}),
+                    else => unreachable,
+                }
                 print(w, "  cmp rax, rcx\n", .{});
                 print(w, "  jne __cast_check_fail\n", .{});
-            },
-            U64_TYPE_ID => {
-                print(w, "  cmp rax, 2147483647\n", .{});
-                print(w, "  ja __cast_check_fail\n", .{});
-            },
-            else => {},
-        },
-        I64_TYPE_ID => switch (source_type_id) {
-            U8_TYPE_ID, I32_TYPE_ID => {},
-            U64_TYPE_ID => {
-                print(w, "  test rax, rax\n", .{});
-                print(w, "  js __cast_check_fail\n", .{});
-            },
-            else => {},
-        },
-        U64_TYPE_ID => switch (source_type_id) {
-            U8_TYPE_ID => {},
-            I32_TYPE_ID, I64_TYPE_ID => {
-                print(w, "  test rax, rax\n", .{});
-                print(w, "  js __cast_check_fail\n", .{});
-            },
-            else => {},
-        },
-        else => panic("unsupported @cast destination type in codegen", .{}),
+            }
+        } else if (source_bits >= destination_bits) {
+            switch (destination_type_id) {
+                I8_TYPE_ID => {
+                    print(w, "  cmp rax, 127\n", .{});
+                    print(w, "  ja __cast_check_fail\n", .{});
+                },
+                I16_TYPE_ID => {
+                    print(w, "  cmp rax, 32767\n", .{});
+                    print(w, "  ja __cast_check_fail\n", .{});
+                },
+                I32_TYPE_ID => {
+                    print(w, "  cmp rax, 2147483647\n", .{});
+                    print(w, "  ja __cast_check_fail\n", .{});
+                },
+                I64_TYPE_ID => {
+                    print(w, "  test rax, rax\n", .{});
+                    print(w, "  js __cast_check_fail\n", .{});
+                },
+                else => unreachable,
+            }
+        }
     }
 }
 
@@ -2250,7 +2353,7 @@ fn is_unsigned_binary(context: *const CodegenContext, binary: BinaryExpr) bool {
         resolve_context_expr_type_id(context, binary.right.*)
     else
         return false;
-    return operand_type_id == U64_TYPE_ID or operand_type_id == U8_TYPE_ID;
+    return is_unsigned_integer_type(operand_type_id);
 }
 
 fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryExpr) error{OutOfMemory}!void {
@@ -2364,10 +2467,8 @@ fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryEx
 
     switch (binary.operator) {
         .add, .subtract, .multiply, .divide, .modulo => {
-            if (arithmetic_result_type_id == U8_TYPE_ID) {
-                print(w, "  movzx eax, al\n", .{});
-            } else if (arithmetic_result_type_id == I32_TYPE_ID) {
-                print(w, "  movsxd rax, eax\n", .{});
+            if (arithmetic_result_type_id) |result_type_id| {
+                gen_normalize_integer_in_rax(w, result_type_id);
             }
         },
         else => {},
@@ -2458,6 +2559,7 @@ fn gen_fn_call_expr(
 fn size_mov(size: usize) []const u8 {
     return switch (size) {
         1 => "byte",
+        2 => "word",
         4 => "dword",
         8 => "qword",
         else => panic("mov prefix not defined for {}", .{size}),
@@ -2467,6 +2569,7 @@ fn size_mov(size: usize) []const u8 {
 fn register_for_size(size: usize) []const u8 {
     return switch (size) {
         1 => "al",
+        2 => "ax",
         4 => "eax",
         8 => "rax",
         else => panic("register not defined for size {}", .{size}),
@@ -3039,4 +3142,35 @@ test "codegen alignment-checked pointer cast" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  test rax, 7\n  jnz __cast_check_fail\n") != null);
     // *i32 requires 4-byte alignment (mask 3)
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  test rax, 3\n  jnz __cast_check_fail\n") != null);
+}
+
+test "codegen standard integer primitives (i8, u16, i16, u32) loads, stores, and casts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var a: i8 = -5;
+        \\    var b: u16 = 50000;
+        \\    var c: i16 = -20000;
+        \\    var d: u32 = 4000000000;
+        \\    var e: i8 = @cast(i8, c);
+        \\    var f: u16 = @cast(u16, d);
+        \\    var g: u32 = @cast(u32, b);
+        \\    if a < 0 and b > 40000 and c < 0 and d > 3000000000 and e == a and f == b and g == d {
+        \\        #exit(0);
+        \\    }
+        \\}
+    );
+
+    // Signed 1-byte load uses movsx, unsigned 2-byte uses movzx, signed 2-byte uses movsx, unsigned 4-byte uses mov eax
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsx rax, byte ptr [rbp - 1]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movzx eax, word ptr [rbp - 4]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsx rax, word ptr [rbp - 6]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rbp - 12]\n") != null);
+    // Narrowing signed i16 -> i8 checks movsx rcx, al
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsx rcx, al\n  cmp rax, rcx\n  jne __cast_check_fail\n") != null);
+    // Narrowing unsigned u32 -> u16 checks cmp rax, 65535
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, 65535\n  ja __cast_check_fail\n") != null);
 }

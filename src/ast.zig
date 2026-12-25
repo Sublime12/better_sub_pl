@@ -429,7 +429,7 @@ pub const Expr = struct {
     }
 
     pub fn create_int(
-        integer: i64,
+        integer: i128,
         file_path: []const u8,
         cursor: Cursor,
         file_content: []const u8,
@@ -756,7 +756,7 @@ const ArithTag = enum {
 };
 
 const ArithExpr = union(ArithTag) {
-    int_value: i64,
+    int_value: i128,
     u8_t: u8,
 };
 

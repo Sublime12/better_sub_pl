@@ -10,16 +10,20 @@ Single-line comments start with `//`:
 // this is a comment
 ```
 
-### Multi-File Imports
+### Multi-File Imports & Standard Library (`@std.sub`)
 Source files can import other `.sub` files with top-level `import` statements:
 ```sub
-import "lib/math.sub";
-import "lib/io.sub";
+import "@std.sub";      // compiler standard library (resolved under std/)
+import "lib/math.sub";  // user file (resolved relative to the importing file)
 ```
 
-- Paths are resolved relative to the importing file's directory.
+- Paths starting with `@` resolve inside the compiler's `std/` directory (paths escaping `std/` are rejected).
+- User import paths are resolved relative to the importing file's directory; absolute import paths (e.g. `"/etc/passwd"`) are disallowed.
 - Imports share a flat global scope (all imported `struct` and `fn` declarations are merged into the program).
 - Imported files are deduplicated by resolved path, so diamond and circular imports are handled automatically without duplicate declarations.
+
+#### Standard Library (`std/std.sub`)
+- `args() [][]u8` — reads `/proc/self/cmdline` and returns all CLI arguments as a slice of `[]u8` slices (each slice is also NUL-terminated at `arg.ptr[arg.len]`).
 
 ### Primitive Types & Strict Typing
 - `u8` (1-byte unsigned integer)
@@ -37,8 +41,8 @@ var b: u8 = @cast(u8, a);
 var index: u64 = @cast(u64, a);
 ```
 
-- `@cast(DestType, value)` converts between integer types (`u8`, `i32`, `i64`, `u64`) with runtime range checking.
-- If the runtime value cannot be represented in `DestType` (e.g. negative value cast to `u64`/`u8`, or overflow), the program prints `invalid cast` to `stderr` and exits with code `1`.
+- `@cast(DestType, value)` converts between integer types (`u8`, `i32`, `i64`, `u64`) with runtime range checking, or between pointer types (`*T` -> `*U`) with runtime alignment checking.
+- If the runtime value cannot be represented in `DestType` (e.g. negative value cast to `u64`/`u8`, overflow, or misaligned pointer), the program prints `invalid cast` to `stderr` and exits with code `1`.
 
 ### Variables and Reassignment
 ```sub

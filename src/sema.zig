@@ -1592,24 +1592,21 @@ fn sema_expr(
         },
         .cast => |cast_expr| {
             const destination_type_id = try result.resolve_or_create_type(alloc, cast_expr.target_type);
-            if (!is_integer_type(destination_type_id)) {
+            const destination_type = result.get_type(destination_type_id);
+            const operand_type_id = try sema_expr(alloc, cast_expr.operand.*, decl_vars, result);
+
+            const both_integers = is_integer_type(destination_type_id) and is_integer_type(operand_type_id);
+            const both_pointers = destination_type.kind == .pointer and
+                operand_type_id != null and
+                result.get_type(operand_type_id.?).kind == .pointer;
+
+            if (!both_integers and !both_pointers) {
                 print_error_line(
-                    "@cast destination type must be an integer type, found '{s}'",
-                    .{result.get_type(destination_type_id).name},
+                    "@cast requires either two integer types or two pointer types (target '{s}')",
+                    .{destination_type.name},
                     cast_expr.target_type.file_path,
                     cast_expr.target_type.file_content,
                     cast_expr.target_type.cursor,
-                );
-                return SemaErr.TypeMismatch;
-            }
-            const operand_type_id = try sema_expr(alloc, cast_expr.operand.*, decl_vars, result);
-            if (!is_integer_type(operand_type_id)) {
-                print_error_line(
-                    "@cast operand must have an integer type",
-                    .{},
-                    cast_expr.operand.file_path,
-                    cast_expr.operand.file_content,
-                    cast_expr.operand.cursor,
                 );
                 return SemaErr.TypeMismatch;
             }
@@ -2745,7 +2742,7 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
         \\}
     ));
 
-    // @cast requires integer destination and integer operand
+    // @cast requires two integer types or two pointer types
     try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
         \\fn main() {
         \\    var flag: bool = true;
@@ -2757,6 +2754,24 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
         \\fn main() {
         \\    var x: i32 = 1;
         \\    var flag: bool = @cast(bool, x);
+        \\}
+    ));
+
+    // Valid pointer-to-pointer cast
+    _ = try test_run_sema(alloc,
+        \\fn main() {
+        \\    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
+        \\    var slice_ptr: *[]u8 = @cast(*[]u8, mem);
+        \\    var back: *u8 = @cast(*u8, slice_ptr);
+        \\    #munmap(back, 4096);
+        \\}
+    );
+
+    // Casting integer to pointer is rejected
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: u64 = 0;
+        \\    var p: *u8 = @cast(*u8, x);
         \\}
     ));
 }

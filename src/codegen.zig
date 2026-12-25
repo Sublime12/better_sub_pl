@@ -2193,6 +2193,16 @@ fn gen_cast_expr_to_rax(context: *CodegenContext, w: *Writer, cast_expr: CastExp
 
     if (source_type_id == destination_type_id) return;
 
+    const destination_type = context.sema_result.get_type(destination_type_id);
+    if (destination_type.kind == .pointer) {
+        const pointee_type = context.sema_result.get_type(destination_type.kind.pointer.pointee_type_id);
+        if (pointee_type.alignment > 1) {
+            print(w, "  test rax, {}\n", .{pointee_type.alignment - 1});
+            print(w, "  jnz __cast_check_fail\n", .{});
+        }
+        return;
+    }
+
     switch (destination_type_id) {
         U8_TYPE_ID => {
             print(w, "  cmp rax, 255\n", .{});
@@ -3006,4 +3016,27 @@ test "codegen c-string literals and zero-initialized declarations" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  xor eax, eax\n  mov rcx, 128\n  rep stosb\n") != null);
     // c"hi" stores 'h', 'i', and trailing NUL byte 0
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 151], 104\n  mov byte ptr [rbp - 150], 105\n  mov byte ptr [rbp - 149], 0\n  lea rax, [rbp - 151]\n") != null);
+}
+
+test "codegen alignment-checked pointer cast" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
+        \\    var slices: *[]u8 = @cast(*[]u8, mem);
+        \\    var ints: *i32 = @cast(*i32, mem);
+        \\    var bytes: *u8 = @cast(*u8, slices);
+        \\    if bytes == mem and ints == ints {
+        \\        #munmap(mem, 4096);
+        \\    }
+        \\}
+    );
+
+    // *[]u8 requires 8-byte alignment (mask 7)
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  test rax, 7\n  jnz __cast_check_fail\n") != null);
+    // *i32 requires 4-byte alignment (mask 3)
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  test rax, 3\n  jnz __cast_check_fail\n") != null);
 }

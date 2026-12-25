@@ -6,6 +6,7 @@ const TestCase = struct {
     expected_stdout: []const u8,
     expected_stderr: []const u8 = "",
     expected_exit_code: u8 = 0,
+    run_args: []const []const u8 = &.{},
 };
 
 const test_cases = [_]TestCase{
@@ -149,6 +150,19 @@ const test_cases = [_]TestCase{
         .file_path = "examples/imports/main.sub",
         .expected_stdout = "fib(10)=55 fib(20)=6765",
     },
+    .{
+        .name = "stdlib import @std.sub with args()",
+        .file_path = "examples/std_args.sub",
+        .expected_stdout = "./build/output|hello|world|123",
+        .run_args = &.{ "hello", "world", "123" },
+    },
+    .{
+        .name = "runtime @cast check fails on unaligned pointer cast",
+        .file_path = "examples/cast_unaligned_ptr.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -174,8 +188,13 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
 
+        var argv: std.ArrayList([]const u8) = .empty;
+        defer argv.deinit(alloc);
+        try argv.append(alloc, "./build/output");
+        try argv.appendSlice(alloc, tc.run_args);
+
         const run_res = try std.process.run(alloc, io, .{
-            .argv = &.{"./build/output"},
+            .argv = argv.items,
         });
         defer alloc.free(run_res.stdout);
         defer alloc.free(run_res.stderr);

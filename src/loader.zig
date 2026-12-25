@@ -15,11 +15,14 @@ const parse = parser_pkg.parse;
 const print_error_line = errors_pkg.print_error_line;
 
 pub const MAX_SOURCE_FILE_SIZE: usize = 1024 * 1024;
+pub const STD_DIRECTORY: []const u8 = "std";
 
 pub const LoaderErr = error{
     OutOfMemory,
     ImportFileNotFound,
     ImportReadFailed,
+    AbsoluteImportNotAllowed,
+    InvalidStdImport,
 };
 
 pub fn load_program(alloc: Allocator, io: std.Io, root_file_path: []const u8) LoaderErr!Ast {
@@ -39,6 +42,62 @@ fn is_file_already_loaded(loaded_files: []const []const u8, candidate_path: []co
         if (std.mem.eql(u8, loaded_path, candidate_path)) return true;
     }
     return false;
+}
+
+fn resolve_import_path(
+    alloc: Allocator,
+    base_directory: []const u8,
+    import_decl: ImportDecl,
+) LoaderErr![]const u8 {
+    if (std.mem.startsWith(u8, import_decl.path, "@")) {
+        const std_relative_path = import_decl.path[1..];
+        if (std_relative_path.len == 0) {
+            print_error_line(
+                "empty standard library import path",
+                .{},
+                import_decl.file_path,
+                import_decl.file_content,
+                import_decl.cursor,
+            );
+            return LoaderErr.InvalidStdImport;
+        }
+        if (std.fs.path.isAbsolute(std_relative_path)) {
+            print_error_line(
+                "absolute import paths are not allowed: '{s}'",
+                .{import_decl.path},
+                import_decl.file_path,
+                import_decl.file_content,
+                import_decl.cursor,
+            );
+            return LoaderErr.AbsoluteImportNotAllowed;
+        }
+        const resolved_std = try std.fs.path.resolve(alloc, &.{ STD_DIRECTORY, std_relative_path });
+        const std_prefix = STD_DIRECTORY ++ "/";
+        if (!std.mem.startsWith(u8, resolved_std, std_prefix)) {
+            print_error_line(
+                "standard library import path escapes std directory: '{s}'",
+                .{import_decl.path},
+                import_decl.file_path,
+                import_decl.file_content,
+                import_decl.cursor,
+            );
+            return LoaderErr.InvalidStdImport;
+        }
+        return resolved_std;
+    }
+
+    if (std.fs.path.isAbsolute(import_decl.path)) {
+        print_error_line(
+            "absolute import paths are not allowed: '{s}'",
+            .{import_decl.path},
+            import_decl.file_path,
+            import_decl.file_content,
+            import_decl.cursor,
+        );
+        return LoaderErr.AbsoluteImportNotAllowed;
+    }
+
+    return try std.fs.path.resolve(alloc, &.{ base_directory, import_decl.path });
 }
 
 fn load_file_recursive(
@@ -84,7 +143,7 @@ fn load_file_recursive(
     for (file_ast.decls.items) |decl| {
         switch (decl) {
             .import_decl => |import_decl| {
-                const resolved_target = try std.fs.path.resolve(alloc, &.{ base_directory, import_decl.path });
+                const resolved_target = try resolve_import_path(alloc, base_directory, import_decl);
                 try load_file_recursive(
                     alloc,
                     io,
@@ -130,4 +189,46 @@ test "loader reports ImportFileNotFound on missing file" {
         LoaderErr.ImportFileNotFound,
         load_program(alloc, std.testing.io, "examples/imports/does_not_exist.sub"),
     );
+}
+
+test "loader resolves @std imports and rejects absolute or escaping import paths" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const resolved_std = try resolve_import_path(alloc, "examples", .{
+        .path = "@std.sub",
+        .cursor = .empty,
+        .file_path = "test.sub",
+        .file_content = "",
+    });
+    try std.testing.expectEqualStrings("std/std.sub", resolved_std);
+
+    try std.testing.expectError(LoaderErr.AbsoluteImportNotAllowed, resolve_import_path(alloc, "examples", .{
+        .path = "/etc/passwd",
+        .cursor = .empty,
+        .file_path = "test.sub",
+        .file_content = "",
+    }));
+
+    try std.testing.expectError(LoaderErr.AbsoluteImportNotAllowed, resolve_import_path(alloc, "examples", .{
+        .path = "@/etc/passwd",
+        .cursor = .empty,
+        .file_path = "test.sub",
+        .file_content = "",
+    }));
+
+    try std.testing.expectError(LoaderErr.InvalidStdImport, resolve_import_path(alloc, "examples", .{
+        .path = "@../examples/helloworld.sub",
+        .cursor = .empty,
+        .file_path = "test.sub",
+        .file_content = "",
+    }));
+
+    try std.testing.expectError(LoaderErr.InvalidStdImport, resolve_import_path(alloc, "examples", .{
+        .path = "@",
+        .cursor = .empty,
+        .file_path = "test.sub",
+        .file_content = "",
+    }));
 }

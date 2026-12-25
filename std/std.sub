@@ -1,0 +1,61 @@
+fn args() [][]u8 {
+    var fd: i32 = #open(c"/proc/self/cmdline", 0, 0);
+    if fd < 0 {
+        var empty: [][]u8;
+        return empty;
+    }
+
+    var buffer_capacity: u64 = 65536;
+    var raw_ptr: *u8 = #mmap(0, buffer_capacity, 3, 34, -1, 0);
+    var raw: []u8 = @slice(raw_ptr, 0, buffer_capacity);
+
+    var total_len: u64 = 0;
+    while total_len < buffer_capacity {
+        var remaining: u64 = buffer_capacity - total_len;
+        var bytes_read: i64 = #read(fd, &raw[total_len], remaining);
+        if bytes_read <= 0 {
+            break;
+        }
+        total_len = total_len + @cast(u64, bytes_read);
+    }
+    #close(fd);
+
+    if total_len == 0 {
+        var empty: [][]u8;
+        return empty;
+    }
+
+    var arg_count: u64 = 0;
+    var index: u64 = 0;
+    while index < total_len {
+        if raw[index] == 0 {
+            arg_count = arg_count + 1;
+        }
+        index = index + 1;
+    }
+    if raw[total_len - 1] != 0 {
+        arg_count = arg_count + 1;
+    }
+
+    var table_bytes: u64 = arg_count * 16;
+    var table_raw: *u8 = #mmap(0, table_bytes, 3, 34, -1, 0);
+    var table_ptr: *[]u8 = @cast(*[]u8, table_raw);
+    var result: [][]u8 = @slice(table_ptr, 0, arg_count);
+
+    var arg_index: u64 = 0;
+    var start: u64 = 0;
+    index = 0;
+    while index < total_len {
+        if raw[index] == 0 {
+            result[arg_index] = @slice(raw, start, index);
+            arg_index = arg_index + 1;
+            start = index + 1;
+        }
+        index = index + 1;
+    }
+    if start < total_len {
+        result[arg_index] = @slice(raw, start, total_len);
+    }
+
+    return result;
+}

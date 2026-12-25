@@ -1,0 +1,14 @@
+import "@std.sub";
+
+fn main() {
+    var program_args: [][]u8 = args();
+    var index: u64 = 0;
+    while index < program_args.len {
+        if index > 0 {
+            #write(1, c"|", 1);
+        }
+        var current: []u8 = program_args[index];
+        #write(1, current.ptr, current.len);
+        index = index + 1;
+    }
+}

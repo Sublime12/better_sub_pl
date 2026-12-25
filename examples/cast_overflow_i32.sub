@@ -1,0 +1,7 @@
+fn main() {
+    var big: i64 = 5000000000;
+    var bad: i32 = @cast(i32, big);
+    if bad == 0 {
+        put_char(65);
+    }
+}

@@ -19,7 +19,7 @@ fn set_box_letter(box_pointer: *Box, letter: u8) {
 fn fill_letters(buffer: *u8, length: u64, start_letter: u8) {
     var index: u64 = 0;
     while index < length {
-        buffer[index] = start_letter + index;
+        buffer[index] = start_letter + @cast(u8, index);
         index = index + 1;
     }
 }
@@ -56,10 +56,10 @@ fn main() {
     var value: i32 = 60;
     var pointer: *i32 = &value;
     pointer.* = pointer.* + 8;
-    put_char(value);
+    put_char(@cast(u8, value));
 
     bump(&value, 1);
-    put_char(value);
+    put_char(@cast(u8, value));
 
     var box: Box = @Box{ .letter = 88, .count = 10000000000 };
     set_box_letter(&box, 70);

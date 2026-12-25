@@ -500,11 +500,14 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         );
     } else if (l.token == .at) {
         const after_at = l.nextl();
-        if (after_at.token == .id and
-            std.mem.eql(u8, after_at.name.as_str(l.content), "slice") and
-            after_at.nextl().token == .oparen)
-        {
-            return parse_slice_expr(l, alloc);
+        if (after_at.token == .id and after_at.nextl().token == .oparen) {
+            const builtin_name = after_at.name.as_str(l.content);
+            if (std.mem.eql(u8, builtin_name, "slice")) {
+                return parse_slice_expr(l, alloc);
+            }
+            if (std.mem.eql(u8, builtin_name, "cast")) {
+                return parse_cast_expr(l, alloc);
+            }
         }
         return parse_struct_init_expr(l, alloc);
     } else if (l.token == .obracket) {
@@ -554,6 +557,22 @@ fn parse_slice_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     l.eat(.cparen);
 
     return Expr.create_slice_expr(object_expr, start_expr, end_expr, l.file_path, cursor, l.content);
+}
+
+fn parse_cast_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
+    const cursor = l.previous_cursor;
+    l.eat(.at);
+    l.eat(.id);
+    l.eat(.oparen);
+
+    const target_type = try parse_type(l, alloc);
+    l.eat(.comma);
+
+    const operand_expr = try alloc.create(Expr);
+    operand_expr.* = try parse_expr(l, alloc);
+    l.eat(.cparen);
+
+    return Expr.create_cast(target_type, operand_expr, l.file_path, cursor, l.content);
 }
 
 fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {

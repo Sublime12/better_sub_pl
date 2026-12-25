@@ -87,10 +87,10 @@ const test_cases = [_]TestCase{
         .expected_exit_code = 1,
     },
     .{
-        .name = "runtime bounds check fails on dynamic negative array index",
+        .name = "runtime @cast check fails on negative i32 to u64 for indexing",
         .file_path = "examples/bounds_array_neg.sub",
         .expected_stdout = "",
-        .expected_stderr = "index out of bounds\n",
+        .expected_stderr = "invalid cast\n",
         .expected_exit_code = 1,
     },
     .{
@@ -105,6 +105,32 @@ const test_cases = [_]TestCase{
         .file_path = "examples/bounds_slice_range.sub",
         .expected_stdout = "",
         .expected_stderr = "index out of bounds\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "safe @cast integer conversions and boundary values",
+        .file_path = "examples/cast.sub",
+        .expected_stdout = "ABCDGH",
+    },
+    .{
+        .name = "runtime @cast check fails on i32 overflow to u8",
+        .file_path = "examples/cast_overflow_u8.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime @cast check fails on i64 overflow to i32",
+        .file_path = "examples/cast_overflow_i32.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
+        .expected_exit_code = 1,
+    },
+    .{
+        .name = "runtime @cast check fails on u64 overflow to i64",
+        .file_path = "examples/cast_u64_to_i64_overflow.sub",
+        .expected_stdout = "",
+        .expected_stderr = "invalid cast\n",
         .expected_exit_code = 1,
     },
 };

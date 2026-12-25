@@ -679,6 +679,33 @@ fn validate_value_for_type(
         else => {},
     }
 
+    if (is_untyped_int(value_expr)) {
+        _ = try sema_expr(alloc, value_expr, decl_vars, result);
+        if (!is_integer_type(target_type_id)) {
+            print_error_line(
+                "type mismatch (expected {s})",
+                .{target_type.name},
+                value_expr.file_path,
+                value_expr.file_content,
+                value_expr.cursor,
+            );
+            return SemaErr.TypeMismatch;
+        }
+        if (try_eval_constant_int(value_expr)) |constant_value| {
+            if (!fits_in_integer_type(constant_value, target_type_id)) {
+                print_error_line(
+                    "integer literal {} does not fit in type '{s}'",
+                    .{ constant_value, target_type.name },
+                    value_expr.file_path,
+                    value_expr.file_content,
+                    value_expr.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+        }
+        return;
+    }
+
     const value_type_id = try sema_expr(alloc, value_expr, decl_vars, result);
     if (target_type.kind == .slice) {
         if (value_type_id) |resolved_value_type_id| {
@@ -722,10 +749,109 @@ fn is_integer_type(type_id: ?TypeId) bool {
         resolved_type_id == U64_TYPE_ID;
 }
 
-fn promote_integer_type(left_type_id: ?TypeId, right_type_id: ?TypeId) TypeId {
-    if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
-    if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
-    return I32_TYPE_ID;
+pub fn is_untyped_int(expr: Expr) bool {
+    return switch (expr.as) {
+        .arith => true,
+        .unary => |unary| unary.operator == .negate and is_untyped_int(unary.operand.*),
+        .binary => |binary| switch (binary.operator) {
+            .add, .subtract, .multiply, .divide, .modulo => is_untyped_int(binary.left.*) and is_untyped_int(binary.right.*),
+            else => false,
+        },
+        else => false,
+    };
+}
+
+fn fits_in_integer_type(value: i64, type_id: TypeId) bool {
+    return switch (type_id) {
+        U8_TYPE_ID => value >= 0 and value <= std.math.maxInt(u8),
+        I32_TYPE_ID => value >= std.math.minInt(i32) and value <= std.math.maxInt(i32),
+        I64_TYPE_ID => true,
+        U64_TYPE_ID => value >= 0,
+        else => false,
+    };
+}
+
+fn resolve_strict_integer_pair(
+    left_expr: Expr,
+    left_type_id: ?TypeId,
+    right_expr: Expr,
+    right_type_id: ?TypeId,
+    operator_expr: Expr,
+    result: *const SemaResult,
+) SemaErr!TypeId {
+    const left_untyped = is_untyped_int(left_expr);
+    const right_untyped = is_untyped_int(right_expr);
+
+    if (left_untyped and right_untyped) {
+        if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
+        return I32_TYPE_ID;
+    }
+
+    if (!left_untyped and right_untyped) {
+        if (!is_integer_type(left_type_id)) {
+            print_error_line(
+                "integer operator requires matching integer operands",
+                .{},
+                operator_expr.file_path,
+                operator_expr.file_content,
+                operator_expr.cursor,
+            );
+            return SemaErr.TypeMismatch;
+        }
+        const resolved_left = left_type_id.?;
+        if (try_eval_constant_int(right_expr)) |constant_value| {
+            if (!fits_in_integer_type(constant_value, resolved_left)) {
+                print_error_line(
+                    "integer literal {} does not fit in type '{s}'",
+                    .{ constant_value, result.get_type(resolved_left).name },
+                    right_expr.file_path,
+                    right_expr.file_content,
+                    right_expr.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+        }
+        return resolved_left;
+    }
+
+    if (left_untyped and !right_untyped) {
+        if (!is_integer_type(right_type_id)) {
+            print_error_line(
+                "integer operator requires matching integer operands",
+                .{},
+                operator_expr.file_path,
+                operator_expr.file_content,
+                operator_expr.cursor,
+            );
+            return SemaErr.TypeMismatch;
+        }
+        const resolved_right = right_type_id.?;
+        if (try_eval_constant_int(left_expr)) |constant_value| {
+            if (!fits_in_integer_type(constant_value, resolved_right)) {
+                print_error_line(
+                    "integer literal {} does not fit in type '{s}'",
+                    .{ constant_value, result.get_type(resolved_right).name },
+                    left_expr.file_path,
+                    left_expr.file_content,
+                    left_expr.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+        }
+        return resolved_right;
+    }
+
+    if (!is_integer_type(left_type_id) or !is_integer_type(right_type_id) or left_type_id.? != right_type_id.?) {
+        print_error_line(
+            "integer operator requires identical operand types (use @cast for explicit conversion)",
+            .{},
+            operator_expr.file_path,
+            operator_expr.file_content,
+            operator_expr.cursor,
+        );
+        return SemaErr.TypeMismatch;
+    }
+    return left_type_id.?;
 }
 
 fn check_condition_expr(
@@ -792,7 +918,7 @@ fn is_valid_lvalue(
             }
             return false;
         },
-        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init, .slice_expr, .address_of => false,
+        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init, .slice_expr, .cast, .address_of => false,
     };
 }
 
@@ -826,10 +952,22 @@ fn is_lvalue_mutable(
 fn try_eval_constant_int(expr: Expr) ?i64 {
     return switch (expr.as) {
         .arith => |arith| arith.int_value,
-        .unary => |unary| if (unary.operator == .negate and unary.operand.as == .arith)
-            -unary.operand.as.arith.int_value
-        else
-            null,
+        .unary => |unary| if (unary.operator == .negate) blk: {
+            const inner = try_eval_constant_int(unary.operand.*) orelse break :blk null;
+            break :blk std.math.negate(inner) catch null;
+        } else null,
+        .binary => |binary| blk: {
+            const left = try_eval_constant_int(binary.left.*) orelse break :blk null;
+            const right = try_eval_constant_int(binary.right.*) orelse break :blk null;
+            break :blk switch (binary.operator) {
+                .add => std.math.add(i64, left, right) catch null,
+                .subtract => std.math.sub(i64, left, right) catch null,
+                .multiply => std.math.mul(i64, left, right) catch null,
+                .divide => if (right == 0) null else std.math.divTrunc(i64, left, right) catch null,
+                .modulo => if (right == 0) null else std.math.rem(i64, left, right) catch null,
+                else => null,
+            };
+        },
         else => null,
     };
 }
@@ -840,9 +978,6 @@ fn is_assignable(
     value_expr: Expr,
 ) bool {
     if (value_type_id) |resolved_value_type_id| {
-        if (is_integer_type(target_type_id) and is_integer_type(resolved_value_type_id)) {
-            return true;
-        }
         return resolved_value_type_id == target_type_id;
     }
     if (value_expr.as == .fn_call) {
@@ -912,9 +1047,17 @@ fn sema_expr(
             const operand_type_id = try sema_expr(alloc, unary.operand.*, decl_vars, result);
             switch (unary.operator) {
                 .negate => {
-                    if (!is_integer_type(operand_type_id)) {
+                    if (is_untyped_int(unary.operand.*)) {
+                        if (try_eval_constant_int(expr)) |constant_value| {
+                            if (constant_value > std.math.maxInt(i32) or constant_value < std.math.minInt(i32)) {
+                                return I64_TYPE_ID;
+                            }
+                        }
+                        return I32_TYPE_ID;
+                    }
+                    if (operand_type_id != I32_TYPE_ID and operand_type_id != I64_TYPE_ID) {
                         print_error_line(
-                            "unary '-' requires an integer operand",
+                            "unary '-' requires a signed integer operand (i32 or i64)",
                             .{},
                             expr.file_path,
                             expr.file_content,
@@ -922,10 +1065,7 @@ fn sema_expr(
                         );
                         return SemaErr.TypeMismatch;
                     }
-                    if (operand_type_id == I64_TYPE_ID or operand_type_id == U64_TYPE_ID) {
-                        return I64_TYPE_ID;
-                    }
-                    return I32_TYPE_ID;
+                    return operand_type_id.?;
                 },
                 .not_ => {
                     if (operand_type_id != BOOL_TYPE_ID) {
@@ -947,41 +1087,46 @@ fn sema_expr(
             const right_type_id = try sema_expr(alloc, binary.right.*, decl_vars, result);
             switch (binary.operator) {
                 .add, .subtract, .multiply, .divide, .modulo => {
-                    if (!is_integer_type(left_type_id) or !is_integer_type(right_type_id)) {
-                        print_error_line(
-                            "arithmetic operator requires integer operands",
-                            .{},
-                            expr.file_path,
-                            expr.file_content,
-                            expr.cursor,
-                        );
-                        return SemaErr.TypeMismatch;
-                    }
-                    return promote_integer_type(left_type_id, right_type_id);
+                    return try resolve_strict_integer_pair(
+                        binary.left.*,
+                        left_type_id,
+                        binary.right.*,
+                        right_type_id,
+                        expr,
+                        result,
+                    );
                 },
                 .less, .less_equal, .greater, .greater_equal => {
-                    if (!is_integer_type(left_type_id) or !is_integer_type(right_type_id)) {
-                        print_error_line(
-                            "ordering comparison requires integer operands",
-                            .{},
-                            expr.file_path,
-                            expr.file_content,
-                            expr.cursor,
-                        );
-                        return SemaErr.TypeMismatch;
-                    }
+                    _ = try resolve_strict_integer_pair(
+                        binary.left.*,
+                        left_type_id,
+                        binary.right.*,
+                        right_type_id,
+                        expr,
+                        result,
+                    );
                     return BOOL_TYPE_ID;
                 },
                 .equal, .not_equal => {
-                    const both_integers = is_integer_type(left_type_id) and is_integer_type(right_type_id);
+                    if (is_integer_type(left_type_id) and is_integer_type(right_type_id)) {
+                        _ = try resolve_strict_integer_pair(
+                            binary.left.*,
+                            left_type_id,
+                            binary.right.*,
+                            right_type_id,
+                            expr,
+                            result,
+                        );
+                        return BOOL_TYPE_ID;
+                    }
                     const both_booleans = left_type_id == BOOL_TYPE_ID and right_type_id == BOOL_TYPE_ID;
                     const both_same_pointer = if (left_type_id) |left_id|
                         (right_type_id != null and left_id == right_type_id.? and result.get_type(left_id).kind == .pointer)
                     else
                         false;
-                    if (!both_integers and !both_booleans and !both_same_pointer) {
+                    if (!both_booleans and !both_same_pointer) {
                         print_error_line(
-                            "equality comparison requires compatible operands",
+                            "equality comparison requires identical compatible operand types",
                             .{},
                             expr.file_path,
                             expr.file_content,
@@ -1172,51 +1317,45 @@ fn sema_expr(
             };
             const object_type = result.get_type(object_type_id);
 
-            const index_type_id = try sema_expr(alloc, index_access.index.*, decl_vars, result);
-            if (!is_integer_type(index_type_id)) {
-                print_error_line(
-                    "index must be an integer",
-                    .{},
-                    index_access.index.file_path,
-                    index_access.index.file_content,
-                    index_access.index.cursor,
-                );
-                return SemaErr.TypeMismatch;
-            }
-
             switch (object_type.kind) {
                 .array => |array_type| {
-                    if (try_eval_constant_int(index_access.index.*)) |constant_index| {
-                        if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
-                            print_error_line(
-                                "array index {} out of bounds for length {}",
-                                .{ constant_index, array_type.length },
-                                index_access.index.file_path,
-                                index_access.index.file_content,
-                                index_access.index.cursor,
-                            );
-                            return SemaErr.IndexOutOfBounds;
+                    if (is_untyped_int(index_access.index.*)) {
+                        if (try_eval_constant_int(index_access.index.*)) |constant_index| {
+                            if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
+                                print_error_line(
+                                    "array index {} out of bounds for length {}",
+                                    .{ constant_index, array_type.length },
+                                    index_access.index.file_path,
+                                    index_access.index.file_content,
+                                    index_access.index.cursor,
+                                );
+                                return SemaErr.IndexOutOfBounds;
+                            }
                         }
                     }
-
+                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index.*, decl_vars, result);
                     return array_type.element_type_id;
                 },
                 .slice => |slice_type| {
-                    if (try_eval_constant_int(index_access.index.*)) |constant_index| {
-                        if (constant_index < 0) {
-                            print_error_line(
-                                "slice index {} cannot be negative",
-                                .{constant_index},
-                                index_access.index.file_path,
-                                index_access.index.file_content,
-                                index_access.index.cursor,
-                            );
-                            return SemaErr.IndexOutOfBounds;
+                    if (is_untyped_int(index_access.index.*)) {
+                        if (try_eval_constant_int(index_access.index.*)) |constant_index| {
+                            if (constant_index < 0) {
+                                print_error_line(
+                                    "slice index {} cannot be negative",
+                                    .{constant_index},
+                                    index_access.index.file_path,
+                                    index_access.index.file_content,
+                                    index_access.index.cursor,
+                                );
+                                return SemaErr.IndexOutOfBounds;
+                            }
                         }
                     }
+                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index.*, decl_vars, result);
                     return slice_type.element_type_id;
                 },
                 .pointer => |pointer_type| {
+                    try validate_value_for_type(alloc, U64_TYPE_ID, index_access.index.*, decl_vars, result);
                     return pointer_type.pointee_type_id;
                 },
                 else => {
@@ -1244,32 +1383,8 @@ fn sema_expr(
             };
             const object_type = result.get_type(object_type_id);
 
-            const start_type_id = try sema_expr(alloc, slice_expr.start.*, decl_vars, result);
-            if (!is_integer_type(start_type_id)) {
-                print_error_line(
-                    "slice start bound must be an integer",
-                    .{},
-                    slice_expr.start.file_path,
-                    slice_expr.start.file_content,
-                    slice_expr.start.cursor,
-                );
-                return SemaErr.TypeMismatch;
-            }
-
-            const end_type_id = try sema_expr(alloc, slice_expr.end.*, decl_vars, result);
-            if (!is_integer_type(end_type_id)) {
-                print_error_line(
-                    "slice end bound must be an integer",
-                    .{},
-                    slice_expr.end.file_path,
-                    slice_expr.end.file_content,
-                    slice_expr.end.cursor,
-                );
-                return SemaErr.TypeMismatch;
-            }
-
-            const maybe_start = try_eval_constant_int(slice_expr.start.*);
-            const maybe_end = try_eval_constant_int(slice_expr.end.*);
+            const maybe_start = if (is_untyped_int(slice_expr.start.*)) try_eval_constant_int(slice_expr.start.*) else null;
+            const maybe_end = if (is_untyped_int(slice_expr.end.*)) try_eval_constant_int(slice_expr.end.*) else null;
 
             if (maybe_start) |constant_start| {
                 if (constant_start < 0) {
@@ -1305,6 +1420,9 @@ fn sema_expr(
                 );
                 return SemaErr.IndexOutOfBounds;
             }
+
+            try validate_value_for_type(alloc, U64_TYPE_ID, slice_expr.start.*, decl_vars, result);
+            try validate_value_for_type(alloc, U64_TYPE_ID, slice_expr.end.*, decl_vars, result);
 
             switch (object_type.kind) {
                 .array => |array_type| {
@@ -1353,6 +1471,31 @@ fn sema_expr(
                     return SemaErr.InvalidSlice;
                 },
             }
+        },
+        .cast => |cast_expr| {
+            const destination_type_id = try result.resolve_or_create_type(alloc, cast_expr.target_type);
+            if (!is_integer_type(destination_type_id)) {
+                print_error_line(
+                    "@cast destination type must be an integer type, found '{s}'",
+                    .{result.get_type(destination_type_id).name},
+                    cast_expr.target_type.file_path,
+                    cast_expr.target_type.file_content,
+                    cast_expr.target_type.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+            const operand_type_id = try sema_expr(alloc, cast_expr.operand.*, decl_vars, result);
+            if (!is_integer_type(operand_type_id)) {
+                print_error_line(
+                    "@cast operand must have an integer type",
+                    .{},
+                    cast_expr.operand.file_path,
+                    cast_expr.operand.file_content,
+                    cast_expr.operand.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+            return destination_type_id;
         },
         .address_of => |address_of| {
             if (!try is_valid_lvalue(alloc, address_of.operand.*, decl_vars, result)) {
@@ -1756,7 +1899,7 @@ test "sema valid reassignments" {
         \\    items: [2]Inner,
         \\}
         \\fn main() {
-        \\    var count: i32 = 1;
+        \\    var count: u64 = 1;
         \\    count = 2;
         \\
         \\    var flag: bool = false;
@@ -1893,12 +2036,12 @@ test "sema operators and expressions validation" {
     _ = try test_run_sema(alloc,
         \\fn main() {
         \\    var ch: u8 = 60 + 5;
-        \\    var total: i32 = (ch + 10) * 2 - 4 / 2 + 7 % 3;
+        \\    var total: i32 = (@cast(i32, ch) + 10) * 2 - 4 / 2 + 7 % 3;
         \\    var negated: i32 = -total;
         \\    var check: bool = negated < total and ch == 65 and ch != 66 and !false and not (1 >= 2);
         \\    var same_bool: bool = (check == true) or (check != false);
         \\    var letters: [3]u8 = [65, 66, 67];
-        \\    var offset: i32 = 1;
+        \\    var offset: u64 = 1;
         \\    offset = offset + 1;
         \\    letters[offset] = letters[offset] + 1;
         \\    if same_bool {
@@ -2172,7 +2315,7 @@ test "sema i64, u64, mutable pointers, and immutability rules" {
         \\    var x: i32 = 1;
         \\    var bytes: [2]u8 = "AB";
         \\    var count: u64 = 10000000000;
-        \\    var box: Box = @Box{ .value = count };
+        \\    var box: Box = @Box{ .value = @cast(i64, count) };
         \\    var slot: *u8 = mutate_through_pointer(&x, &bytes[0], &box);
         \\    slot.* = 66;
         \\}
@@ -2364,6 +2507,137 @@ test "sema slice types, slicing, coercion, properties, and validation errors" {
         \\fn main() {
         \\    var arr: [2]i32 = [1, 2];
         \\    var s: []u8 = arr;
+        \\}
+    ));
+}
+
+test "sema strict integer typing, u64-only indexing, and @cast validation" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Valid explicit casts, untyped literals, and u64 indexing
+    _ = try test_run_sema(alloc,
+        \\fn main() {
+        \\    var byte_value: u8 = 65;
+        \\    var signed32: i32 = @cast(i32, byte_value);
+        \\    var signed64: i64 = @cast(i64, signed32);
+        \\    var unsigned64: u64 = @cast(u64, signed64);
+        \\    var back_byte: u8 = @cast(u8, unsigned64);
+        \\    var bytes: [3]u8 = "ABC";
+        \\    var idx: u64 = 1;
+        \\    put_char(bytes[idx]);
+        \\    put_char(bytes[@cast(u64, signed32)]);
+        \\    var sub: []u8 = @slice(bytes, idx, 3);
+        \\    put_char(sub[0]);
+        \\    put_char(back_byte);
+        \\}
+    );
+
+    // Implicit integer assignment conversions are rejected
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: i32 = 65;
+        \\    var b: u8 = a;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: u8 = 65;
+        \\    var b: i32 = a;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: i32 = 1;
+        \\    var b: i64 = a;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: u64 = 1;
+        \\    var b: i64 = a;
+        \\}
+    ));
+
+    // Mixed integer types in arithmetic and comparisons are rejected
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: u8 = 1;
+        \\    var b: i32 = 2;
+        \\    var c: i32 = a + b;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var a: i32 = 1;
+        \\    var b: u64 = 1;
+        \\    var eq: bool = a == b;
+        \\}
+    ));
+
+    // Array and slice indexing strictly requires u64
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var bytes: [3]u8 = "ABC";
+        \\    var idx: i32 = 0;
+        \\    put_char(bytes[idx]);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var bytes: []u8 = "ABC";
+        \\    var idx: u8 = 0;
+        \\    put_char(bytes[idx]);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var bytes: [3]u8 = "ABC";
+        \\    var start: i32 = 0;
+        \\    var sub: []u8 = @slice(bytes, start, 2);
+        \\}
+    ));
+
+    // Untyped integer literals outside destination range are rejected
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: u8 = 300;
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: u64 = -1;
+        \\}
+    ));
+
+    // Unary negate on unsigned integer is rejected
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: u64 = 1;
+        \\    var y: i64 = -x;
+        \\}
+    ));
+
+    // @cast requires integer destination and integer operand
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var flag: bool = true;
+        \\    var x: i32 = @cast(i32, flag);
+        \\}
+    ));
+
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    var flag: bool = @cast(bool, x);
         \\}
     ));
 }

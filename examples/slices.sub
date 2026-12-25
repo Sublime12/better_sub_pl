@@ -49,8 +49,8 @@ fn main() {
 
     var numbers: []i32 = [75, 76];
     if numbers.len == 2 {
-        put_char(numbers[0]);
-        put_char(numbers[1]);
+        put_char(@cast(u8, numbers[0]));
+        put_char(@cast(u8, numbers[1]));
     }
 
     var ptr_view: []u8 = @slice(literal_slice.ptr, 0, 2);

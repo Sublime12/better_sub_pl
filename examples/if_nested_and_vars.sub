@@ -1,8 +1,3 @@
-fn put_char(c: u8) {
-    var ch: u8 = c;
-    #write(1, &ch, 1);
-}
-
 fn main() {
     var a: bool = true;
     var b: bool = false;
@@ -12,23 +7,23 @@ fn main() {
     if a {
         var ch: u8 = 65;
         if b {
-            put_char(88);
+            #write(1, c"X", 1);
         } else {
-            put_char(ch);
+            #write(1, &ch, 1);
         }
     }
 
     if z {
-        put_char(89);
+        #write(1, c"Y", 1);
     } elseif n {
         var ch: u8 = 66;
-        put_char(ch);
+        #write(1, &ch, 1);
     }
 
     var outer: u8 = 67;
     if true {
         var outer: u8 = 68;
-        put_char(outer);
+        #write(1, &outer, 1);
     }
-    put_char(outer);
+    #write(1, &outer, 1);
 }

@@ -1,10 +1,5 @@
-fn put_char(c: u8) {
-    var ch: u8 = c;
-    #write(1, &ch, 1);
-}
-
 fn main() {
     var bytes: [3]u8 = "ABC";
     var index: i32 = -1;
-    put_char(bytes[@cast(u64, index)]);
+    #write(1, &bytes[@cast(u64, index)], 1);
 }

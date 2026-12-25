@@ -33,8 +33,9 @@ var index: u64 = @cast(u64, a);
 ```sub
 var count: i32 = 10;
 count = count + 1;
+var buffer: [64]u8;  // zero-initialized when no initializer is provided
 ```
-Local variables declared with `var` are mutable within their lexical scope.
+Local variables declared with `var` are mutable within their lexical scope. Declarations without `= expr` are zero-initialized.
 
 ### Operators and Precedence
 - **Unary:** `-x`, `!x`, `not x`, `&lvalue`
@@ -112,6 +113,8 @@ sub[0] = 65;                            // elements are mutable
 ```
 
 - `@slice(base, start, end)` creates a slice from a `[N]T` array, `[]T` slice, or `*T` pointer with compile-time (for constants) and runtime bounds assertions.
+- String literals coerced to `[]u8` (`var s: []u8 = "Hello";`) store a trailing NUL (`0`) byte at `s.ptr[s.len]` while keeping `s.len == 5`.
+- C-string literals (`c"examples/helloworld.sub"`) produce a NUL-terminated `*u8` directly, convenient for Linux syscalls like `#open(c"file.txt", 0, 0)`.
 - All slice element accesses (`s[i]`) perform runtime bounds assertions (`index out of bounds` to `stderr`, exit code `1`).
 - A slice parameter binding itself is immutable, while elements accessed through it (`s[i] = ...`) are mutable.
 

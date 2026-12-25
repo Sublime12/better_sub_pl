@@ -140,7 +140,7 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .other;
             },
-            .id, .int, .float, .bool_, .str => |t| {
+            .id, .int, .float, .bool_, .str, .cstr => |t| {
                 l.token = t;
                 l.tokenType = .primary;
             },
@@ -327,6 +327,16 @@ pub const Lexer = struct {
                 return true;
             },
             else => {},
+        }
+
+        if (x == 'c' and l.current_char() == '"') {
+            _ = l.next_char();
+            const nb = l.countDComma();
+            l.name.clear(l.cursor.pos - 1);
+
+            l.lexString(nb);
+            l.set_token(.cstr);
+            return true;
         }
 
         if (isSymbol(x)) {
@@ -551,6 +561,7 @@ const TokenKind = enum {
     bool_,
     id,
     str,
+    cstr,
 
     // others
     comma,
@@ -601,6 +612,7 @@ const TokenKind = enum {
             .bool_ => "bool",
             .id => "identifier",
             .str => "str",
+            .cstr => "cstr",
             .comma => ",",
             .dot => ".",
             .semicolon => ";",
@@ -1286,6 +1298,28 @@ test "lex // comments, division, and #syscall tokens" {
     try expectEqual(.id, l.token);
     l.nexti();
     try expectEqual(.cparen, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex c-string literals without colliding with c identifiers" {
+    const source_code =
+        \\c"hello.txt" c count
+    ;
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectStrings("hello.txt", l.name.as_str(l.content));
+    try expectEqual(.cstr, l.token);
+
+    l.nexti();
+    try expectStrings("c", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectStrings("count", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

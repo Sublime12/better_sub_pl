@@ -1,38 +1,33 @@
-fn put_char(c: u8) {
-    var ch: u8 = c;
-    #write(1, &ch, 1);
-}
-
 fn main() {
     if false {
-        put_char(88);
+        #write(1, c"X", 1);
     } elseif false {
-        put_char(89);
+        #write(1, c"Y", 1);
     } elseif true {
-        put_char(65);
+        #write(1, c"A", 1);
     } else {
-        put_char(90);
+        #write(1, c"Z", 1);
     }
 
     if false {
-        put_char(88);
+        #write(1, c"X", 1);
     } elseif false {
-        put_char(89);
+        #write(1, c"Y", 1);
     } else {
-        put_char(66);
+        #write(1, c"B", 1);
     }
 
     if true {
-        put_char(67);
+        #write(1, c"C", 1);
     } elseif true {
-        put_char(88);
+        #write(1, c"X", 1);
     } else {
-        put_char(89);
+        #write(1, c"Y", 1);
     }
 
     if false {
-        put_char(88);
+        #write(1, c"X", 1);
     } elseif true {
-        put_char(68);
+        #write(1, c"D", 1);
     }
 }

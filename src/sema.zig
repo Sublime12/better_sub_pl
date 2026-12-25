@@ -547,7 +547,9 @@ fn sema_block(
         switch (stmt) {
             .declare_and_assign => |assign| {
                 const declared_type_id = try result.resolve_or_create_type(alloc, assign.type_);
-                try validate_value_for_type(alloc, declared_type_id, assign.value, decl_vars, result);
+                if (assign.value) |value_expr| {
+                    try validate_value_for_type(alloc, declared_type_id, value_expr, decl_vars, result);
+                }
 
                 try decl_vars.append(alloc, .{
                     .name = assign.var_,
@@ -989,7 +991,7 @@ fn is_valid_lvalue(
         },
         .index_access => |index_access| {
             switch (index_access.object.as) {
-                .str, .array_init, .arith, .bool_, .unary, .binary, .struct_init, .address_of => return false,
+                .str, .cstr, .array_init, .arith, .bool_, .unary, .binary, .struct_init, .address_of => return false,
                 else => {},
             }
             if (try is_valid_lvalue(alloc, index_access.object.*, decl_vars, result)) {
@@ -1002,7 +1004,7 @@ fn is_valid_lvalue(
             }
             return false;
         },
-        .arith, .bool_, .unary, .binary, .str, .fn_call, .syscall, .struct_init, .array_init, .slice_expr, .cast, .address_of => false,
+        .arith, .bool_, .unary, .binary, .str, .cstr, .fn_call, .syscall, .struct_init, .array_init, .slice_expr, .cast, .address_of => false,
     };
 }
 
@@ -1266,6 +1268,7 @@ fn sema_expr(
             }
         },
         .str => return null,
+        .cstr => return try result.intern_pointer_type(alloc, U8_TYPE_ID),
         .array_init => |array_init| {
             for (array_init.elements.items) |element| {
                 _ = try sema_expr(alloc, element, decl_vars, result);
@@ -2762,14 +2765,15 @@ test "sema linux syscalls validation" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    // Valid calls for all supported Linux syscalls
+    // Valid calls for all supported Linux syscalls, c"..." strings, and zero-initialized vars
     _ = try test_run_sema(alloc,
         \\fn main() {
-        \\    var path: [2]u8 = [46, 0];
-        \\    var fd: i32 = #open(&path[0], 0, 0);
+        \\    var buf: [16]u8;
+        \\    var count: u64;
+        \\    var fd: i32 = #open(c"examples/helloworld.sub", 0, 0);
         \\    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
-        \\    var read_bytes: i64 = #read(fd, mem, 16);
-        \\    var written: i64 = #write(1, mem, 16);
+        \\    var read_bytes: i64 = #read(fd, &buf[0], 16);
+        \\    var written: i64 = #write(1, mem, count);
         \\    var close_res: i32 = #close(fd);
         \\    var unmap_res: i32 = #munmap(mem, 4096);
         \\    if read_bytes >= 0 and written >= 0 and close_res == 0 and unmap_res == 0 {

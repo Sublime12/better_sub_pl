@@ -1,22 +1,17 @@
-fn put_char(c: u8) {
-    var ch: u8 = c;
-    #write(1, &ch, 1);
-}
-
 fn main() {
     while false {
-        put_char(88);
+        #write(1, c"X", 1);
     }
 
     var zero: i32 = 0;
     while zero {
-        put_char(88);
+        #write(1, c"X", 1);
     }
 
     while true {
-        put_char(65);
+        #write(1, c"A", 1);
         break;
-        put_char(88);
+        #write(1, c"X", 1);
     }
 
     var flag: bool = true;
@@ -25,32 +20,32 @@ fn main() {
         if skip {
             continue;
         }
-        put_char(66);
+        #write(1, c"B", 1);
         if flag {
             break;
         }
-        put_char(88);
+        #write(1, c"X", 1);
     }
 
     while true {
-        put_char(67);
+        #write(1, c"C", 1);
         while true {
-            put_char(68);
+            #write(1, c"D", 1);
             break;
-            put_char(88);
+            #write(1, c"X", 1);
         }
-        put_char(69);
+        #write(1, c"E", 1);
         break;
-        put_char(89);
+        #write(1, c"Y", 1);
     }
 
     var outer: u8 = 72;
     while true {
         var outer: u8 = 70;
         var inner: u8 = 71;
-        put_char(outer);
-        put_char(inner);
+        #write(1, &outer, 1);
+        #write(1, &inner, 1);
         break;
     }
-    put_char(outer);
+    #write(1, &outer, 1);
 }

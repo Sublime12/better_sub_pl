@@ -227,8 +227,11 @@ fn parse_var_decl_stmt(l: *Lexer, alloc: Allocator) !Stmt {
     l.eat(.id);
     l.eat(.colon);
     const type_ = try parse_type(l, alloc);
-    l.eat(.assign);
-    const expr = try parse_expr(l, alloc);
+    var expr: ?Expr = null;
+    if (l.token == .assign) {
+        l.eat(.assign);
+        expr = try parse_expr(l, alloc);
+    }
     return Stmt.create_declare_and_assign(name, type_, expr);
 }
 
@@ -516,6 +519,8 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         return parse_array_init_expr(l, alloc);
     } else if (l.token == .str) {
         return parse_str(l);
+    } else if (l.token == .cstr) {
+        return parse_cstr(l);
     } else if (l.token == .int) {
         const integer = l.integer_value.?;
         const cursor = l.previous_cursor;
@@ -640,6 +645,18 @@ fn parse_str(l: *Lexer) !Expr {
     const cursor = l.previous_cursor;
     l.eat(.str);
     return Expr.create_str(
+        raw_str,
+        l.file_path,
+        cursor,
+        l.content,
+    );
+}
+
+fn parse_cstr(l: *Lexer) !Expr {
+    const raw_str = l.name.as_str(l.content);
+    const cursor = l.previous_cursor;
+    l.eat(.cstr);
+    return Expr.create_cstr(
         raw_str,
         l.file_path,
         cursor,

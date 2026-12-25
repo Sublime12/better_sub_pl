@@ -3,8 +3,11 @@ fn write_slice(fd: i32, data: []u8) i64 {
 }
 
 fn main() {
-    // 1. Direct #write with a []u8 slice
+    // 1. Direct #write with a []u8 slice (also NUL-terminated at ptr[len])
     var banner: []u8 = "SYS:";
+    if banner.ptr[banner.len] != 0 {
+        #exit(1);
+    }
     var written: i64 = write_slice(1, banner);
     if written != 4 {
         #exit(2);
@@ -25,18 +28,16 @@ fn main() {
         #exit(4);
     }
 
-    // 3. #open, #read, and #close on examples/helloworld.sub (NUL-terminated path)
-    var path: [24]u8 = [
-        101, 120, 97, 109, 112, 108, 101, 115, 47,
-        104, 101, 108, 108, 111, 119, 111, 114, 108, 100, 46, 115, 117, 98,
-        0,
-    ];
-    var fd: i32 = #open(&path[0], 0, 0);
+    // 3. #open, #read, and #close using c"..." NUL-terminated string and zero-initialized buffer
+    var fd: i32 = #open(c"examples/helloworld.sub", 0, 0);
     if fd < 0 {
         #exit(5);
     }
 
-    var read_buf: [16]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var read_buf: [16]u8;
+    if read_buf[0] != 0 or read_buf[15] != 0 {
+        #exit(7);
+    }
     var read_count: i64 = #read(fd, &read_buf[0], 10);
     if #close(fd) != 0 {
         #exit(6);

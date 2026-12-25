@@ -280,6 +280,8 @@ fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: Sem
                 else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
+        .cstr => sema_result.lookup_pointer_type(U8_TYPE_ID) orelse
+            panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
         .address_of => |address_of| {
@@ -389,6 +391,8 @@ fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) Type
                 else => panic("slice_expr on unsupported type {s}", .{base_type.name}),
             };
         },
+        .cstr => context.sema_result.lookup_pointer_type(U8_TYPE_ID) orelse
+            panic("*u8 type not found in codegen", .{}),
         .cast => |cast_expr| context.sema_result.resolve_type_expr(cast_expr.target_type) orelse
             panic("cast target type not found in codegen", .{}),
         .address_of => |address_of| {
@@ -588,6 +592,9 @@ fn calculate_rax_expr_stack_size(
     var current = start_offset;
     switch (expr.as) {
         .arith, .bool_, .str, .struct_init, .array_init, .slice_expr => {},
+        .cstr => |string_bytes| {
+            current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
+        },
         .field_access => |field_access| {
             const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
             switch (sema_result.get_type(base_type_id).kind) {
@@ -649,9 +656,12 @@ fn calculate_store_expr_stack_size(
     switch (expr.as) {
         .arith, .bool_ => {},
         .str => |string_bytes| {
-            if (destination_type.kind == .slice and string_bytes.len > 0) {
-                current = std.mem.alignForward(usize, current + string_bytes.len, 1);
+            if (destination_type.kind == .slice) {
+                current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
             }
+        },
+        .cstr => |string_bytes| {
+            current = std.mem.alignForward(usize, current + string_bytes.len + 1, 1);
         },
         .struct_init => |struct_init| {
             const struct_type = destination_type.kind.struct_;
@@ -765,13 +775,15 @@ fn calculate_block_stack_size(
                     panic("type not found in codegen", .{});
                 const type_ = sema_result.get_type(type_id);
                 current = std.mem.alignForward(usize, current + type_.size, type_.alignment);
-                current = calculate_store_expr_stack_size(
-                    var_decl.value,
-                    type_id,
-                    var_types.items,
-                    sema_result,
-                    current,
-                );
+                if (var_decl.value) |value_expr| {
+                    current = calculate_store_expr_stack_size(
+                        value_expr,
+                        type_id,
+                        var_types.items,
+                        sema_result,
+                        current,
+                    );
+                }
                 try var_types.append(alloc, .{ .name = var_decl.var_, .type_id = type_id });
             },
             .if_ => |if_stmt| {
@@ -968,13 +980,17 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                 );
                 context.current_offset = new_offset;
 
-                try gen_store_expr_at(
-                    context,
-                    w,
-                    StackLocation.rbp_minus(new_offset),
-                    type_id,
-                    decl_assign.value,
-                );
+                if (decl_assign.value) |value_expr| {
+                    try gen_store_expr_at(
+                        context,
+                        w,
+                        StackLocation.rbp_minus(new_offset),
+                        type_id,
+                        value_expr,
+                    );
+                } else {
+                    gen_zero_bytes(w, StackLocation.rbp_minus(new_offset), type_.size);
+                }
 
                 try context.vars.append(
                     context.alloc,
@@ -986,7 +1002,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, null),
                     .slice_expr => |slice_expr| try gen_slice_expr_to_rax_rdx(context, w, slice_expr),
                     .unary, .binary, .cast, .syscall, .address_of, .deref => try gen_expr_to_rax(context, w, no_assign.rvalue),
-                    .arith, .bool_, .str, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
+                    .arith, .bool_, .str, .cstr, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(no_assign.rvalue.as)},
                     ),
@@ -1165,10 +1181,7 @@ fn gen_store_expr_at(
                     }
                 },
                 .slice => {
-                    const temp_offset = if (string_bytes.len > 0)
-                        std.mem.alignForward(usize, context.current_offset + string_bytes.len, 1)
-                    else
-                        context.current_offset;
+                    const temp_offset = std.mem.alignForward(usize, context.current_offset + string_bytes.len + 1, 1);
                     context.current_offset = temp_offset;
                     const temp_location = StackLocation.rbp_minus(temp_offset);
                     for (string_bytes, 0..) |byte_value, index| {
@@ -1177,11 +1190,21 @@ fn gen_store_expr_at(
                         byte_slot.write_operand(w);
                         print(w, ", {}\n", .{byte_value});
                     }
+                    const nul_slot = temp_location.at_byte_offset(string_bytes.len);
+                    print(w, "  mov byte ptr ", .{});
+                    nul_slot.write_operand(w);
+                    print(w, ", 0\n", .{});
                     print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
                     gen_store_slice_header_at(w, destination, string_bytes.len);
                 },
                 else => panic("str stored into unsupported type {s}", .{destination_type.name}),
             }
+        },
+        .cstr => {
+            try gen_expr_to_rax(context, w, expr);
+            print(w, "  mov qword ptr ", .{});
+            destination.write_operand(w);
+            print(w, ", rax\n", .{});
         },
         .slice_expr => |slice_expr| {
             try gen_slice_expr_to_rax_rdx(context, w, slice_expr);
@@ -1395,10 +1418,7 @@ fn gen_store_expr_to_saved_address(
                     }
                 },
                 .slice => {
-                    const temp_offset = if (string_bytes.len > 0)
-                        std.mem.alignForward(usize, context.current_offset + string_bytes.len, 1)
-                    else
-                        context.current_offset;
+                    const temp_offset = std.mem.alignForward(usize, context.current_offset + string_bytes.len + 1, 1);
                     context.current_offset = temp_offset;
                     const temp_location = StackLocation.rbp_minus(temp_offset);
                     for (string_bytes, 0..) |byte_value, index| {
@@ -1407,11 +1427,20 @@ fn gen_store_expr_to_saved_address(
                         byte_slot.write_operand(w);
                         print(w, ", {}\n", .{byte_value});
                     }
+                    const nul_slot = temp_location.at_byte_offset(string_bytes.len);
+                    print(w, "  mov byte ptr ", .{});
+                    nul_slot.write_operand(w);
+                    print(w, ", 0\n", .{});
                     print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
                     gen_store_slice_header_to_saved(w, destination_offset, string_bytes.len);
                 },
                 else => panic("str stored into unsupported type {s}", .{destination_type.name}),
             }
+        },
+        .cstr => {
+            try gen_expr_to_rax(context, w, expr);
+            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+            print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
         },
         .slice_expr => |slice_expr| {
             try gen_slice_expr_to_rax_rdx(context, w, slice_expr);
@@ -1523,6 +1552,38 @@ fn gen_store_expr_to_saved_address(
                 register_for_size(destination_type.size),
             });
         },
+    }
+}
+
+fn gen_zero_bytes(w: *Writer, destination: StackLocation, size: usize) void {
+    if (size == 0) return;
+    if (size >= 64) {
+        print(w, "  lea rdi, ", .{});
+        destination.write_operand(w);
+        print(w, "\n", .{});
+        print(w, "  xor eax, eax\n", .{});
+        print(w, "  mov rcx, {}\n", .{size});
+        print(w, "  rep stosb\n", .{});
+        return;
+    }
+    var offset: usize = 0;
+    while (offset + 8 <= size) : (offset += 8) {
+        const slot = destination.at_byte_offset(offset);
+        print(w, "  mov qword ptr ", .{});
+        slot.write_operand(w);
+        print(w, ", 0\n", .{});
+    }
+    while (offset + 4 <= size) : (offset += 4) {
+        const slot = destination.at_byte_offset(offset);
+        print(w, "  mov dword ptr ", .{});
+        slot.write_operand(w);
+        print(w, ", 0\n", .{});
+    }
+    while (offset < size) : (offset += 1) {
+        const slot = destination.at_byte_offset(offset);
+        print(w, "  mov byte ptr ", .{});
+        slot.write_operand(w);
+        print(w, ", 0\n", .{});
     }
 }
 
@@ -1991,6 +2052,22 @@ fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
         .bool_ => |bool_expr| {
             const value: u8 = if (bool_expr.value) 1 else 0;
             print(w, "  mov rax, {}\n", .{value});
+        },
+        .cstr => |string_bytes| {
+            const temp_offset = std.mem.alignForward(usize, context.current_offset + string_bytes.len + 1, 1);
+            context.current_offset = temp_offset;
+            const temp_location = StackLocation.rbp_minus(temp_offset);
+            for (string_bytes, 0..) |byte_value, index| {
+                const byte_slot = temp_location.at_byte_offset(index);
+                print(w, "  mov byte ptr ", .{});
+                byte_slot.write_operand(w);
+                print(w, ", {}\n", .{byte_value});
+            }
+            const nul_slot = temp_location.at_byte_offset(string_bytes.len);
+            print(w, "  mov byte ptr ", .{});
+            nul_slot.write_operand(w);
+            print(w, ", 0\n", .{});
+            print(w, "  lea rax, [rbp - {}]\n", .{temp_offset});
         },
         .field_access => |field_access| {
             const base_type_id = resolve_context_expr_type_id(context, field_access.object.*);
@@ -2906,4 +2983,27 @@ test "codegen linux syscalls x86-64 ABI and no builtin put_char" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 11\n  syscall\n") != null);
     // #exit uses syscall 60
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 60\n  syscall\n") != null);
+}
+
+test "codegen c-string literals and zero-initialized declarations" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn main() {
+        \\    var small_buf: [16]u8;
+        \\    var large_buf: [128]u8;
+        \\    var fd: i32 = #open(c"hi", 0, 0);
+        \\    #read(fd, &small_buf[0], small_buf.len);
+        \\    #read(fd, &large_buf[0], large_buf.len);
+        \\}
+    );
+
+    // Small uninitialized buffer zeroed via qword stores
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov qword ptr [rbp - 16], 0\n  mov qword ptr [rbp - 8], 0\n") != null);
+    // Large uninitialized buffer zeroed via rep stosb
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  xor eax, eax\n  mov rcx, 128\n  rep stosb\n") != null);
+    // c"hi" stores 'h', 'i', and trailing NUL byte 0
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 151], 104\n  mov byte ptr [rbp - 150], 105\n  mov byte ptr [rbp - 149], 0\n  lea rax, [rbp - 151]\n") != null);
 }

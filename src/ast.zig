@@ -5,17 +5,15 @@ const lexer_pkg = @import("lexer.zig");
 const Cursor = lexer_pkg.Cursor;
 const Writer = std.Io.Writer;
 
-const panic = std.debug.panic;
-const assert = std.debug.assert;
+pub const SourceLocation = struct {
+    cursor: Cursor = .empty,
+    file_path: []const u8 = "",
+    file_content: []const u8 = "",
+
+    pub const empty: SourceLocation = .{};
+};
 
 //////////// TypeExpr structs
-
-pub const TypeExprTag = enum {
-    named,
-    array,
-    slice,
-    pointer,
-};
 
 pub const ArrayTypeExpr = struct {
     element_type: *TypeExpr,
@@ -30,7 +28,7 @@ pub const PointerTypeExpr = struct {
     pointee_type: *TypeExpr,
 };
 
-pub const TypeExprAs = union(TypeExprTag) {
+pub const TypeExprKind = union(enum) {
     named: []const u8,
     array: ArrayTypeExpr,
     slice: SliceTypeExpr,
@@ -40,158 +38,119 @@ pub const TypeExprAs = union(TypeExprTag) {
 pub const TypeExpr = struct {
     const Self = @This();
 
-    cursor: Cursor = .empty,
-    file_path: []const u8 = "",
-    file_content: []const u8 = "",
-    as: TypeExprAs,
+    location: SourceLocation = .empty,
+    kind: TypeExprKind,
 
-    pub fn create_named(
-        name: []const u8,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) TypeExpr {
+    pub fn create_named(name: []const u8, location: SourceLocation) TypeExpr {
         return .{
-            .as = .{ .named = name },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
+            .location = location,
+            .kind = .{ .named = name },
         };
     }
 
-    pub fn create_array(
-        element_type: *TypeExpr,
-        length: usize,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) TypeExpr {
+    pub fn create_array(element_type: *TypeExpr, length: usize, location: SourceLocation) TypeExpr {
         return .{
-            .as = .{ .array = .{
+            .location = location,
+            .kind = .{ .array = .{
                 .element_type = element_type,
                 .length = length,
             } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
         };
     }
 
-    pub fn create_slice(
-        element_type: *TypeExpr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) TypeExpr {
+    pub fn create_slice(element_type: *TypeExpr, location: SourceLocation) TypeExpr {
         return .{
-            .as = .{ .slice = .{
+            .location = location,
+            .kind = .{ .slice = .{
                 .element_type = element_type,
             } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
         };
     }
 
-    pub fn create_pointer(
-        pointee_type: *TypeExpr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) TypeExpr {
+    pub fn create_pointer(pointee_type: *TypeExpr, location: SourceLocation) TypeExpr {
         return .{
-            .as = .{ .pointer = .{
+            .location = location,
+            .kind = .{ .pointer = .{
                 .pointee_type = pointee_type,
             } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
         };
     }
 
     pub fn create_builtin(name: []const u8) TypeExpr {
         return .{
-            .as = .{ .named = name },
+            .kind = .{ .named = name },
         };
     }
 
-    pub fn print(self: Self, w: *Writer) void {
-        switch (self.as) {
-            .named => |name| w.print("{s}", .{name}) catch unreachable,
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        switch (self.kind) {
+            .named => |name| try writer.print("{s}", .{name}),
             .array => |array_type| {
-                w.print("[{}]", .{array_type.length}) catch unreachable;
-                array_type.element_type.print(w);
+                try writer.print("[{}]", .{array_type.length});
+                try array_type.element_type.print(writer);
             },
             .slice => |slice_type| {
-                w.print("[]", .{}) catch unreachable;
-                slice_type.element_type.print(w);
+                try writer.print("[]", .{});
+                try slice_type.element_type.print(writer);
             },
             .pointer => |pointer_type| {
-                w.print("*", .{}) catch unreachable;
-                pointer_type.pointee_type.print(w);
+                try writer.print("*", .{});
+                try pointer_type.pointee_type.print(writer);
             },
         }
     }
 };
 
-//////////// Program Block
+//////////// Program declarations
 
 pub const Ast = struct {
+    const Self = @This();
+
     decls: std.ArrayList(ProgramDecl),
 
     pub fn create(decls: std.ArrayList(ProgramDecl)) Ast {
         return .{ .decls = decls };
     }
 
-    pub fn print(ast: Ast, w: *Writer) void {
-        for (ast.decls.items) |decl| {
-            decl.print(w, 0);
-            w.print("\n\n", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        for (self.decls.items) |decl| {
+            try decl.print(writer, 0);
+            try writer.print("\n\n", .{});
         }
     }
 };
 
-const ProgramDeclTag = enum {
-    import_decl,
-    struct_decl,
-    fn_decl,
-};
-
-pub const ProgramDecl = union(ProgramDeclTag) {
-    const Self = @This();
-
+pub const ProgramDeclKind = union(enum) {
     import_decl: ImportDecl,
     struct_decl: StructDecl,
     fn_decl: FnDecl,
+};
 
-    pub fn create_import(
-        path: []const u8,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) ProgramDecl {
-        return .{ .import_decl = .{
-            .path = path,
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        } };
+pub const ProgramDecl = struct {
+    const Self = @This();
+
+    location: SourceLocation = .empty,
+    kind: ProgramDeclKind,
+
+    pub fn create_import(path: []const u8, location: SourceLocation) ProgramDecl {
+        return .{
+            .location = location,
+            .kind = .{ .import_decl = .{ .path = path } },
+        };
     }
 
     pub fn create_struct(
         name: []const u8,
         fields: std.ArrayList(StructFieldDecl),
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
+        location: SourceLocation,
     ) ProgramDecl {
-        return .{ .struct_decl = .{
-            .name = name,
-            .fields = fields,
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        } };
+        return .{
+            .location = location,
+            .kind = .{ .struct_decl = .{
+                .name = name,
+                .fields = fields,
+            } },
+        };
     }
 
     pub fn create_fn(
@@ -199,28 +158,27 @@ pub const ProgramDecl = union(ProgramDeclTag) {
         args: std.ArrayList(Arg),
         body: BlockStmt,
         return_type: ?TypeExpr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
+        location: SourceLocation,
     ) ProgramDecl {
-        return .{ .fn_decl = .{
-            .fn_sign = .{
-                .name = name,
-                .args = args,
-                .return_type = return_type,
-                .file_path = file_path,
-                .cursor = cursor,
-                .file_content = file_content,
-            },
-            .body = body,
-        } };
+        return .{
+            .location = location,
+            .kind = .{ .fn_decl = .{
+                .signature = .{
+                    .name = name,
+                    .args = args,
+                    .return_type = return_type,
+                    .location = location,
+                },
+                .body = body,
+            } },
+        };
     }
 
-    pub fn print(self: Self, w: *Writer, nindent: usize) void {
-        switch (self) {
-            .import_decl => |import_decl| import_decl.print(w, nindent),
-            .struct_decl => |struct_decl| struct_decl.print(w, nindent),
-            .fn_decl => |fn_decl| fn_decl.print(w, nindent),
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        switch (self.kind) {
+            .import_decl => |import_decl| try import_decl.print(writer, indent),
+            .struct_decl => |struct_decl| try struct_decl.print(writer, indent),
+            .fn_decl => |fn_decl| try fn_decl.print(writer, indent),
         }
     }
 };
@@ -229,22 +187,17 @@ pub const ImportDecl = struct {
     const Self = @This();
 
     path: []const u8,
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        w.print("import \"{s}\";", .{self.path}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        try print_indent(writer, indent);
+        try writer.print("import \"{s}\";", .{self.path});
     }
 };
 
 pub const StructFieldDecl = struct {
     name: []const u8,
     type_: TypeExpr,
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
+    location: SourceLocation = .empty,
 };
 
 pub const StructDecl = struct {
@@ -252,62 +205,59 @@ pub const StructDecl = struct {
 
     name: []const u8,
     fields: std.ArrayList(StructFieldDecl),
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        w.print("struct {s} {{\n", .{self.name}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        try print_indent(writer, indent);
+        try writer.print("struct {s} {{\n", .{self.name});
         for (self.fields.items) |field| {
-            print_nindent(w, indent + 1);
-            w.print("{s}: ", .{field.name}) catch unreachable;
-            field.type_.print(w);
-            w.print(",\n", .{}) catch unreachable;
+            try print_indent(writer, indent + 1);
+            try writer.print("{s}: ", .{field.name});
+            try field.type_.print(writer);
+            try writer.print(",\n", .{});
         }
-        print_nindent(w, indent);
-        w.print("}}", .{}) catch unreachable;
+        try print_indent(writer, indent);
+        try writer.print("}}", .{});
     }
 };
 
-pub const FnSignDecl = struct {
+pub const FnSignature = struct {
     name: []const u8,
     args: std.ArrayList(Arg),
     return_type: ?TypeExpr,
-    cursor: Cursor = .empty,
-    file_path: []const u8 = "",
-    file_content: []const u8 = "",
+    location: SourceLocation = .empty,
 };
 
 pub const FnDecl = struct {
     const Self = @This();
 
-    fn_sign: FnSignDecl,
+    signature: FnSignature,
     body: BlockStmt,
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        w.print("fn {s}(", .{self.fn_sign.name}) catch unreachable;
-        for (self.fn_sign.args.items, 0..) |arg, i| {
-            w.print("{s}: ", .{arg.name}) catch unreachable;
-            arg.type_.print(w);
-            if (i < self.fn_sign.args.items.len - 1) w.print(", ", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        try print_indent(writer, indent);
+        try writer.print("fn {s}(", .{self.signature.name});
+        for (self.signature.args.items, 0..) |arg, index| {
+            try writer.print("{s}: ", .{arg.name});
+            try arg.type_.print(writer);
+            if (index < self.signature.args.items.len - 1) {
+                try writer.print(", ", .{});
+            }
         }
 
-        if (self.fn_sign.return_type) |return_type| {
-            w.print(") ", .{}) catch unreachable;
-            return_type.print(w);
-            w.print(" {{\n", .{}) catch unreachable;
+        if (self.signature.return_type) |return_type| {
+            try writer.print(") ", .{});
+            try return_type.print(writer);
+            try writer.print(" {{\n", .{});
         } else {
-            w.print(") {{\n", .{}) catch unreachable;
+            try writer.print(") {{\n", .{});
         }
 
         for (self.body.stmts.items) |stmt| {
-            stmt.print(w, indent + 1);
+            try stmt.print(writer, indent + 1);
         }
 
-        print_nindent(w, indent);
-        w.print("}}", .{}) catch unreachable;
+        try print_indent(writer, indent);
+        try writer.print("}}", .{});
     }
 };
 
@@ -322,355 +272,16 @@ pub const BlockStmt = struct {
 
 //////////// Expr structs
 
-const ExprTag = enum {
-    arith,
-    bool_,
-    unary,
-    binary,
-    fn_call,
-    syscall,
-    str,
-    cstr,
-    var_,
-    struct_init,
-    field_access,
-    array_init,
-    index_access,
-    slice_expr,
-    cast,
-    address_of,
-    deref,
-};
-
-pub const Expr = struct {
-    const Self = @This();
-
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
-    as: ExprAs,
-
-    pub fn create_fn_call(
-        name: []const u8,
-        args: std.ArrayList(Expr),
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .fn_call = .{
-                .name = name,
-                .args = args,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_syscall(
-        name: []const u8,
-        args: std.ArrayList(Expr),
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .syscall = .{
-                .name = name,
-                .args = args,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_str(
-        content: []const u8,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .str = content },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_cstr(
-        content: []const u8,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .cstr = content },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_var(
-        name: []const u8,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .var_ = name },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_int(
-        integer: i128,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .arith = .{ .int_value = integer } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_bool(
-        value: bool,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .bool_ = .{ .value = value } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_unary(
-        operator: UnaryOp,
-        operand: *Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .unary = .{
-                .operator = operator,
-                .operand = operand,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_binary(
-        operator: BinaryOp,
-        left: *Expr,
-        right: *Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .binary = .{
-                .operator = operator,
-                .left = left,
-                .right = right,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_struct_init(
-        type_name: []const u8,
-        fields: std.ArrayList(StructFieldInit),
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .struct_init = .{
-                .type_name = type_name,
-                .fields = fields,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_field_access(
-        object: *Expr,
-        field: []const u8,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .field_access = .{
-                .object = object,
-                .field = field,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_array_init(
-        elements: std.ArrayList(Expr),
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .array_init = .{
-                .elements = elements,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_index_access(
-        object: *Expr,
-        index: *Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .index_access = .{
-                .object = object,
-                .index = index,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_slice_expr(
-        object: *Expr,
-        start: *Expr,
-        end: *Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .slice_expr = .{
-                .object = object,
-                .start = start,
-                .end = end,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_cast(
-        target_type: TypeExpr,
-        operand: *Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .cast = .{
-                .target_type = target_type,
-                .operand = operand,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_address_of(
-        operand: *Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .address_of = .{
-                .operand = operand,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn create_deref(
-        operand: *Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Expr {
-        return .{
-            .as = .{ .deref = .{
-                .operand = operand,
-            } },
-            .file_path = file_path,
-            .cursor = cursor,
-            .file_content = file_content,
-        };
-    }
-
-    pub fn print(self: Self, w: *Writer) void {
-        switch (self.as) {
-            .str => |str| w.print("\"{s}\"", .{str}) catch unreachable,
-            .cstr => |cstr| w.print("c\"{s}\"", .{cstr}) catch unreachable,
-            .fn_call => |fn_call| fn_call.print(w),
-            .syscall => |syscall_expr| syscall_expr.print(w),
-            .var_ => |var_| w.print("{s}", .{var_}) catch unreachable,
-            .arith => |arith| {
-                w.print("{}", .{arith.int_value}) catch unreachable;
-            },
-            .bool_ => |bool_expr| w.print("{}", .{bool_expr.value}) catch unreachable,
-            .unary => |unary| unary.print(w),
-            .binary => |binary| binary.print(w),
-            .struct_init => |struct_init| struct_init.print(w),
-            .field_access => |field_access| field_access.print(w),
-            .array_init => |array_init| array_init.print(w),
-            .index_access => |index_access| index_access.print(w),
-            .slice_expr => |slice_expr| slice_expr.print(w),
-            .cast => |cast_expr| cast_expr.print(w),
-            .address_of => |address_of| address_of.print(w),
-            .deref => |deref| deref.print(w),
-        }
-    }
-};
-
-pub const ExprAs = union(ExprTag) {
-    const Self = @This();
-
-    arith: ArithExpr,
-    bool_: BoolExpr,
+pub const ExprKind = union(enum) {
+    int_literal: i128,
+    bool_literal: bool,
+    string_literal: []const u8,
+    c_string_literal: []const u8,
+    identifier: []const u8,
     unary: UnaryExpr,
     binary: BinaryExpr,
     fn_call: FnCallExpr,
     syscall: SyscallExpr,
-    str: []const u8,
-    cstr: []const u8,
-    var_: []const u8,
     struct_init: StructInitExpr,
     field_access: FieldAccessExpr,
     array_init: ArrayInitExpr,
@@ -679,6 +290,193 @@ pub const ExprAs = union(ExprTag) {
     cast: CastExpr,
     address_of: AddressOfExpr,
     deref: DerefExpr,
+};
+
+pub const Expr = struct {
+    const Self = @This();
+
+    location: SourceLocation = .empty,
+    kind: ExprKind,
+
+    pub fn create_int(value: i128, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .int_literal = value },
+        };
+    }
+
+    pub fn create_bool(value: bool, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .bool_literal = value },
+        };
+    }
+
+    pub fn create_string(content: []const u8, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .string_literal = content },
+        };
+    }
+
+    pub fn create_c_string(content: []const u8, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .c_string_literal = content },
+        };
+    }
+
+    pub fn create_identifier(name: []const u8, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .identifier = name },
+        };
+    }
+
+    pub fn create_unary(operator: UnaryOp, operand: *Expr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .unary = .{
+                .operator = operator,
+                .operand = operand,
+            } },
+        };
+    }
+
+    pub fn create_binary(operator: BinaryOp, left: *Expr, right: *Expr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .binary = .{
+                .operator = operator,
+                .left = left,
+                .right = right,
+            } },
+        };
+    }
+
+    pub fn create_fn_call(name: []const u8, args: std.ArrayList(Expr), location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .fn_call = .{
+                .name = name,
+                .args = args,
+            } },
+        };
+    }
+
+    pub fn create_syscall(name: []const u8, args: std.ArrayList(Expr), location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .syscall = .{
+                .name = name,
+                .args = args,
+            } },
+        };
+    }
+
+    pub fn create_struct_init(
+        type_name: []const u8,
+        fields: std.ArrayList(StructFieldInit),
+        location: SourceLocation,
+    ) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .struct_init = .{
+                .type_name = type_name,
+                .fields = fields,
+            } },
+        };
+    }
+
+    pub fn create_field_access(object: *Expr, field: []const u8, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .field_access = .{
+                .object = object,
+                .field = field,
+            } },
+        };
+    }
+
+    pub fn create_array_init(elements: std.ArrayList(Expr), location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .array_init = .{
+                .elements = elements,
+            } },
+        };
+    }
+
+    pub fn create_index_access(object: *Expr, index: *Expr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .index_access = .{
+                .object = object,
+                .index = index,
+            } },
+        };
+    }
+
+    pub fn create_slice_expr(object: *Expr, start: *Expr, end: *Expr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .slice_expr = .{
+                .object = object,
+                .start = start,
+                .end = end,
+            } },
+        };
+    }
+
+    pub fn create_cast(target_type: TypeExpr, operand: *Expr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .cast = .{
+                .target_type = target_type,
+                .operand = operand,
+            } },
+        };
+    }
+
+    pub fn create_address_of(operand: *Expr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .address_of = .{
+                .operand = operand,
+            } },
+        };
+    }
+
+    pub fn create_deref(operand: *Expr, location: SourceLocation) Expr {
+        return .{
+            .location = location,
+            .kind = .{ .deref = .{
+                .operand = operand,
+            } },
+        };
+    }
+
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        switch (self.kind) {
+            .int_literal => |value| try writer.print("{}", .{value}),
+            .bool_literal => |value| try writer.print("{}", .{value}),
+            .string_literal => |value| try writer.print("\"{s}\"", .{value}),
+            .c_string_literal => |value| try writer.print("c\"{s}\"", .{value}),
+            .identifier => |name| try writer.print("{s}", .{name}),
+            .unary => |unary| try unary.print(writer),
+            .binary => |binary| try binary.print(writer),
+            .fn_call => |fn_call| try fn_call.print(writer),
+            .syscall => |syscall_expr| try syscall_expr.print(writer),
+            .struct_init => |struct_init| try struct_init.print(writer),
+            .field_access => |field_access| try field_access.print(writer),
+            .array_init => |array_init| try array_init.print(writer),
+            .index_access => |index_access| try index_access.print(writer),
+            .slice_expr => |slice_expr| try slice_expr.print(writer),
+            .cast => |cast_expr| try cast_expr.print(writer),
+            .address_of => |address_of| try address_of.print(writer),
+            .deref => |deref| try deref.print(writer),
+        }
+    }
 };
 
 pub const UnaryOp = enum {
@@ -692,14 +490,14 @@ pub const UnaryExpr = struct {
     operator: UnaryOp,
     operand: *Expr,
 
-    pub fn print(self: Self, w: *Writer) void {
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
         const operator_symbol = switch (self.operator) {
             .negate => "-",
             .not_ => "!",
         };
-        w.print("({s}", .{operator_symbol}) catch unreachable;
-        self.operand.print(w);
-        w.print(")", .{}) catch unreachable;
+        try writer.print("({s}", .{operator_symbol});
+        try self.operand.print(writer);
+        try writer.print(")", .{});
     }
 };
 
@@ -726,7 +524,7 @@ pub const BinaryExpr = struct {
     left: *Expr,
     right: *Expr,
 
-    pub fn print(self: Self, w: *Writer) void {
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
         const operator_symbol = switch (self.operator) {
             .add => "+",
             .subtract => "-",
@@ -742,22 +540,12 @@ pub const BinaryExpr = struct {
             .and_ => "and",
             .or_ => "or",
         };
-        w.print("(", .{}) catch unreachable;
-        self.left.print(w);
-        w.print(" {s} ", .{operator_symbol}) catch unreachable;
-        self.right.print(w);
-        w.print(")", .{}) catch unreachable;
+        try writer.print("(", .{});
+        try self.left.print(writer);
+        try writer.print(" {s} ", .{operator_symbol});
+        try self.right.print(writer);
+        try writer.print(")", .{});
     }
-};
-
-const ArithTag = enum {
-    int_value,
-    u8_t,
-};
-
-const ArithExpr = union(ArithTag) {
-    int_value: i128,
-    u8_t: u8,
 };
 
 pub const AddressOfExpr = struct {
@@ -765,10 +553,10 @@ pub const AddressOfExpr = struct {
 
     operand: *Expr,
 
-    pub fn print(self: Self, w: *Writer) void {
-        w.print("(&", .{}) catch unreachable;
-        self.operand.print(w);
-        w.print(")", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("(&", .{});
+        try self.operand.print(writer);
+        try writer.print(")", .{});
     }
 };
 
@@ -777,22 +565,16 @@ pub const DerefExpr = struct {
 
     operand: *Expr,
 
-    pub fn print(self: Self, w: *Writer) void {
-        self.operand.print(w);
-        w.print(".*", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try self.operand.print(writer);
+        try writer.print(".*", .{});
     }
-};
-
-const BoolExpr = struct {
-    value: bool,
 };
 
 pub const StructFieldInit = struct {
     name: []const u8,
     value: Expr,
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
+    location: SourceLocation = .empty,
 };
 
 pub const StructInitExpr = struct {
@@ -801,16 +583,16 @@ pub const StructInitExpr = struct {
     type_name: []const u8,
     fields: std.ArrayList(StructFieldInit),
 
-    pub fn print(self: Self, w: *Writer) void {
-        w.print("@{s}{{ ", .{self.type_name}) catch unreachable;
-        for (self.fields.items, 0..) |field, i| {
-            w.print(".{s} = ", .{field.name}) catch unreachable;
-            field.value.print(w);
-            if (i < self.fields.items.len - 1) {
-                w.print(", ", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("@{s}{{ ", .{self.type_name});
+        for (self.fields.items, 0..) |field, index| {
+            try writer.print(".{s} = ", .{field.name});
+            try field.value.print(writer);
+            if (index < self.fields.items.len - 1) {
+                try writer.print(", ", .{});
             }
         }
-        w.print(" }}", .{}) catch unreachable;
+        try writer.print(" }}", .{});
     }
 };
 
@@ -820,9 +602,9 @@ pub const FieldAccessExpr = struct {
     object: *Expr,
     field: []const u8,
 
-    pub fn print(self: Self, w: *Writer) void {
-        self.object.print(w);
-        w.print(".{s}", .{self.field}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try self.object.print(writer);
+        try writer.print(".{s}", .{self.field});
     }
 };
 
@@ -831,15 +613,15 @@ pub const ArrayInitExpr = struct {
 
     elements: std.ArrayList(Expr),
 
-    pub fn print(self: Self, w: *Writer) void {
-        w.print("[", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("[", .{});
         for (self.elements.items, 0..) |element, index| {
-            element.print(w);
+            try element.print(writer);
             if (index < self.elements.items.len - 1) {
-                w.print(", ", .{}) catch unreachable;
+                try writer.print(", ", .{});
             }
         }
-        w.print("]", .{}) catch unreachable;
+        try writer.print("]", .{});
     }
 };
 
@@ -849,11 +631,11 @@ pub const IndexAccessExpr = struct {
     object: *Expr,
     index: *Expr,
 
-    pub fn print(self: Self, w: *Writer) void {
-        self.object.print(w);
-        w.print("[", .{}) catch unreachable;
-        self.index.print(w);
-        w.print("]", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try self.object.print(writer);
+        try writer.print("[", .{});
+        try self.index.print(writer);
+        try writer.print("]", .{});
     }
 };
 
@@ -864,14 +646,14 @@ pub const SliceExpr = struct {
     start: *Expr,
     end: *Expr,
 
-    pub fn print(self: Self, w: *Writer) void {
-        w.print("@slice(", .{}) catch unreachable;
-        self.object.print(w);
-        w.print(", ", .{}) catch unreachable;
-        self.start.print(w);
-        w.print(", ", .{}) catch unreachable;
-        self.end.print(w);
-        w.print(")", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("@slice(", .{});
+        try self.object.print(writer);
+        try writer.print(", ", .{});
+        try self.start.print(writer);
+        try writer.print(", ", .{});
+        try self.end.print(writer);
+        try writer.print(")", .{});
     }
 };
 
@@ -881,12 +663,12 @@ pub const CastExpr = struct {
     target_type: TypeExpr,
     operand: *Expr,
 
-    pub fn print(self: Self, w: *Writer) void {
-        w.print("@cast(", .{}) catch unreachable;
-        self.target_type.print(w);
-        w.print(", ", .{}) catch unreachable;
-        self.operand.print(w);
-        w.print(")", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("@cast(", .{});
+        try self.target_type.print(writer);
+        try writer.print(", ", .{});
+        try self.operand.print(writer);
+        try writer.print(")", .{});
     }
 };
 
@@ -896,15 +678,15 @@ pub const FnCallExpr = struct {
     name: []const u8,
     args: std.ArrayList(Expr),
 
-    pub fn print(self: Self, w: *Writer) void {
-        w.print("{s}(", .{self.name}) catch unreachable;
-        for (self.args.items, 0..) |arg, i| {
-            arg.print(w);
-            if (i < self.args.items.len - 1) {
-                w.print(", ", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("{s}(", .{self.name});
+        for (self.args.items, 0..) |arg, index| {
+            try arg.print(writer);
+            if (index < self.args.items.len - 1) {
+                try writer.print(", ", .{});
             }
         }
-        w.print(")", .{}) catch unreachable;
+        try writer.print(")", .{});
     }
 };
 
@@ -914,227 +696,229 @@ pub const SyscallExpr = struct {
     name: []const u8,
     args: std.ArrayList(Expr),
 
-    pub fn print(self: Self, w: *Writer) void {
-        w.print("#{s}(", .{self.name}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer) Writer.Error!void {
+        try writer.print("#{s}(", .{self.name});
         for (self.args.items, 0..) |arg, index| {
-            arg.print(w);
+            try arg.print(writer);
             if (index < self.args.items.len - 1) {
-                w.print(", ", .{}) catch unreachable;
+                try writer.print(", ", .{});
             }
         }
-        w.print(")", .{}) catch unreachable;
+        try writer.print(")", .{});
     }
-};
-
-const StmtTag = enum {
-    declare_and_assign,
-    assign,
-    no_assign,
-    if_,
-    while_,
-    break_,
-    continue_,
-    return_,
 };
 
 //////////// Stmt structs
-pub const Stmt = union(StmtTag) {
-    const Self = @This();
 
-    declare_and_assign: DeclareAndAssignStmt,
+pub const StmtKind = union(enum) {
+    var_decl: VarDeclStmt,
     assign: AssignStmt,
-    no_assign: NoAssignStmt,
+    expr_stmt: Expr,
     if_: IfStmt,
     while_: WhileStmt,
-    break_: BreakStmt,
-    continue_: ContinueStmt,
-    return_: ReturnStmt,
+    break_,
+    continue_,
+    return_: ?Expr,
+};
 
-    pub fn create_declare_and_assign(
-        var_: []const u8,
+pub const Stmt = struct {
+    const Self = @This();
+
+    location: SourceLocation = .empty,
+    kind: StmtKind,
+
+    pub fn create_var_decl(
+        name: []const u8,
         type_: TypeExpr,
         value: ?Expr,
+        location: SourceLocation,
     ) Stmt {
-        return .{ .declare_and_assign = .{
-            .var_ = var_,
-            .type_ = type_,
-            .value = value,
-        } };
+        return .{
+            .location = location,
+            .kind = .{ .var_decl = .{
+                .name = name,
+                .type_ = type_,
+                .value = value,
+            } },
+        };
     }
 
-    pub fn create_assign(lvalue: Expr, rvalue: Expr) Stmt {
-        return .{ .assign = .{
-            .lvalue = lvalue,
-            .rvalue = rvalue,
-        } };
+    pub fn create_assign(lvalue: Expr, rvalue: Expr, location: SourceLocation) Stmt {
+        return .{
+            .location = location,
+            .kind = .{ .assign = .{
+                .lvalue = lvalue,
+                .rvalue = rvalue,
+            } },
+        };
     }
 
-    pub fn create_no_assign(rvalue: Expr) Stmt {
-        return .{ .no_assign = .{
-            .rvalue = rvalue,
-        } };
+    pub fn create_expr(expr: Expr, location: SourceLocation) Stmt {
+        return .{
+            .location = location,
+            .kind = .{ .expr_stmt = expr },
+        };
     }
 
     pub fn create_if(
-        if_eval: Expr,
-        if_body: BlockStmt,
-        elseif_evals: std.ArrayList(Expr),
-        elseif_thens: std.ArrayList(BlockStmt),
-        else_then: ?BlockStmt,
+        condition: Expr,
+        then_body: BlockStmt,
+        else_if_branches: std.ArrayList(ElseIfBranch),
+        else_body: ?BlockStmt,
+        location: SourceLocation,
     ) Stmt {
-        return .{ .if_ = .{
-            .if_eval = if_eval,
-            .if_body = if_body,
-            .elseif_evals = elseif_evals,
-            .elseif_thens = elseif_thens,
-            .else_then = else_then,
-        } };
+        return .{
+            .location = location,
+            .kind = .{ .if_ = .{
+                .condition = condition,
+                .then_body = then_body,
+                .else_if_branches = else_if_branches,
+                .else_body = else_body,
+            } },
+        };
     }
 
-    pub fn create_while(condition: Expr, body: BlockStmt) Stmt {
-        return .{ .while_ = .{
-            .condition = condition,
-            .body = body,
-        } };
+    pub fn create_while(condition: Expr, body: BlockStmt, location: SourceLocation) Stmt {
+        return .{
+            .location = location,
+            .kind = .{ .while_ = .{
+                .condition = condition,
+                .body = body,
+            } },
+        };
     }
 
-    pub fn create_break(file_path: []const u8, cursor: Cursor, file_content: []const u8) Stmt {
-        return .{ .break_ = .{
-            .cursor = cursor,
-            .file_path = file_path,
-            .file_content = file_content,
-        } };
+    pub fn create_break(location: SourceLocation) Stmt {
+        return .{
+            .location = location,
+            .kind = .break_,
+        };
     }
 
-    pub fn create_continue(file_path: []const u8, cursor: Cursor, file_content: []const u8) Stmt {
-        return .{ .continue_ = .{
-            .cursor = cursor,
-            .file_path = file_path,
-            .file_content = file_content,
-        } };
+    pub fn create_continue(location: SourceLocation) Stmt {
+        return .{
+            .location = location,
+            .kind = .continue_,
+        };
     }
 
-    pub fn create_return(
-        value: ?Expr,
-        file_path: []const u8,
-        cursor: Cursor,
-        file_content: []const u8,
-    ) Stmt {
-        return .{ .return_ = .{
-            .value = value,
-            .cursor = cursor,
-            .file_path = file_path,
-            .file_content = file_content,
-        } };
+    pub fn create_return(value: ?Expr, location: SourceLocation) Stmt {
+        return .{
+            .location = location,
+            .kind = .{ .return_ = value },
+        };
     }
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        switch (self) {
-            .declare_and_assign => |assign| assign.print(w, indent),
-            .no_assign => |no_assign| no_assign.print(w, indent),
-            .assign => |assign| assign.print(w, indent),
-            .if_ => |if_| if_.print(w, indent),
-            .while_ => |while_stmt| while_stmt.print(w, indent),
-            .break_ => |break_stmt| break_stmt.print(w, indent),
-            .continue_ => |continue_stmt| continue_stmt.print(w, indent),
-            .return_ => |return_stmt| return_stmt.print(w, indent),
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        switch (self.kind) {
+            .var_decl => |var_decl| try var_decl.print(writer, indent),
+            .assign => |assign| try assign.print(writer, indent),
+            .expr_stmt => |expr| {
+                try print_indent(writer, indent);
+                try expr.print(writer);
+                try writer.print(";", .{});
+            },
+            .if_ => |if_| try if_.print(writer, indent),
+            .while_ => |while_stmt| try while_stmt.print(writer, indent),
+            .break_ => {
+                try print_indent(writer, indent);
+                try writer.print("break;", .{});
+            },
+            .continue_ => {
+                try print_indent(writer, indent);
+                try writer.print("continue;", .{});
+            },
+            .return_ => |maybe_value| {
+                try print_indent(writer, indent);
+                if (maybe_value) |value| {
+                    try writer.print("return ", .{});
+                    try value.print(writer);
+                    try writer.print(";", .{});
+                } else {
+                    try writer.print("return;", .{});
+                }
+            },
         }
-        w.print("\n", .{}) catch unreachable;
+        try writer.print("\n", .{});
     }
 };
 
-const AssignStmt = struct {
+pub const AssignStmt = struct {
     const Self = @This();
 
     lvalue: Expr,
     rvalue: Expr,
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        self.lvalue.print(w);
-        w.print(" = ", .{}) catch unreachable;
-        self.rvalue.print(w);
-        w.print(";", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        try print_indent(writer, indent);
+        try self.lvalue.print(writer);
+        try writer.print(" = ", .{});
+        try self.rvalue.print(writer);
+        try writer.print(";", .{});
     }
 };
 
-const DeclareAndAssignStmt = struct {
+pub const VarDeclStmt = struct {
     const Self = @This();
 
-    var_: []const u8,
+    name: []const u8,
     type_: TypeExpr,
     value: ?Expr,
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        w.print("var {s}: ", .{self.var_}) catch unreachable;
-        self.type_.print(w);
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        try print_indent(writer, indent);
+        try writer.print("var {s}: ", .{self.name});
+        try self.type_.print(writer);
         if (self.value) |value| {
-            w.print(" = ", .{}) catch unreachable;
-            value.print(w);
+            try writer.print(" = ", .{});
+            try value.print(writer);
         }
-        w.print(";", .{}) catch unreachable;
+        try writer.print(";", .{});
     }
 };
 
-const NoAssignStmt = struct {
-    const Self = @This();
-    rvalue: Expr,
-
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        self.rvalue.print(w);
-        w.print(";", .{}) catch unreachable;
-    }
+pub const ElseIfBranch = struct {
+    condition: Expr,
+    body: BlockStmt,
 };
 
 pub const IfStmt = struct {
     const Self = @This();
 
-    if_eval: Expr,
-    if_body: BlockStmt,
+    condition: Expr,
+    then_body: BlockStmt,
+    else_if_branches: std.ArrayList(ElseIfBranch),
+    else_body: ?BlockStmt,
 
-    elseif_evals: std.ArrayList(Expr),
-    elseif_thens: std.ArrayList(BlockStmt),
-
-    else_then: ?BlockStmt,
-
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        w.print("if ", .{}) catch unreachable;
-        self.if_eval.print(w);
-        w.print(" {{\n", .{}) catch unreachable;
-        for (self.if_body.stmts.items) |stmt| {
-            stmt.print(w, indent + 1);
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        try print_indent(writer, indent);
+        try writer.print("if ", .{});
+        try self.condition.print(writer);
+        try writer.print(" {{\n", .{});
+        for (self.then_body.stmts.items) |stmt| {
+            try stmt.print(writer, indent + 1);
         }
-        print_nindent(w, indent);
-        w.print("}}", .{}) catch unreachable;
+        try print_indent(writer, indent);
+        try writer.print("}}", .{});
 
-        assert(self.elseif_evals.items.len == self.elseif_thens.items.len);
-        for (0..self.elseif_evals.items.len) |i| {
-            const eval = self.elseif_evals.items[i];
-            const then = self.elseif_thens.items[i];
-
-            w.print(" elseif ", .{}) catch unreachable;
-            eval.print(w);
-            w.print(" {{\n", .{}) catch unreachable;
-
-            for (then.stmts.items) |then_stmt| {
-                then_stmt.print(w, indent + 1);
+        for (self.else_if_branches.items) |branch| {
+            try writer.print(" elseif ", .{});
+            try branch.condition.print(writer);
+            try writer.print(" {{\n", .{});
+            for (branch.body.stmts.items) |branch_stmt| {
+                try branch_stmt.print(writer, indent + 1);
             }
-            print_nindent(w, indent);
-            w.print("}}", .{}) catch unreachable;
+            try print_indent(writer, indent);
+            try writer.print("}}", .{});
         }
 
-        if (self.else_then != null) {
-            const else_then = self.else_then.?;
-
-            w.print(" else {{\n", .{}) catch unreachable;
-            for (else_then.stmts.items) |then_stmt| {
-                then_stmt.print(w, indent + 1);
+        if (self.else_body) |else_body| {
+            try writer.print(" else {{\n", .{});
+            for (else_body.stmts.items) |else_stmt| {
+                try else_stmt.print(writer, indent + 1);
             }
-            print_nindent(w, indent);
-            w.print("}}", .{}) catch unreachable;
+            try print_indent(writer, indent);
+            try writer.print("}}", .{});
         }
     }
 };
@@ -1145,69 +929,54 @@ pub const WhileStmt = struct {
     condition: Expr,
     body: BlockStmt,
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        w.print("while ", .{}) catch unreachable;
-        self.condition.print(w);
-        w.print(" {{\n", .{}) catch unreachable;
+    pub fn print(self: Self, writer: *Writer, indent: usize) Writer.Error!void {
+        try print_indent(writer, indent);
+        try writer.print("while ", .{});
+        try self.condition.print(writer);
+        try writer.print(" {{\n", .{});
         for (self.body.stmts.items) |stmt| {
-            stmt.print(w, indent + 1);
+            try stmt.print(writer, indent + 1);
         }
-        print_nindent(w, indent);
-        w.print("}}", .{}) catch unreachable;
+        try print_indent(writer, indent);
+        try writer.print("}}", .{});
     }
 };
 
-pub const BreakStmt = struct {
-    const Self = @This();
-
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
-
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        _ = self;
-        print_nindent(w, indent);
-        w.print("break;", .{}) catch unreachable;
+fn print_indent(writer: *Writer, indent: usize) Writer.Error!void {
+    for (0..indent) |_| {
+        try writer.print("    ", .{});
     }
-};
+}
 
-pub const ContinueStmt = struct {
-    const Self = @This();
+test "ast print formats literals, var_decl, if/elseif/else, and return" {
+    const parser_pkg = @import("parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
 
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
+    const source =
+        \\fn check(x: i32) i32 {
+        \\    var uninit: [4]u8;
+        \\    var flag: bool = true;
+        \\    if x < 0 {
+        \\        return -x;
+        \\    } elseif x == 0 {
+        \\        return 0;
+        \\    } else {
+        \\        return x;
+        \\    }
+        \\}
+    ;
 
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        _ = self;
-        print_nindent(w, indent);
-        w.print("continue;", .{}) catch unreachable;
-    }
-};
+    var lexer = lexer_pkg.Lexer.init(source, "test.sub");
+    const ast = try parser_pkg.parse(&lexer, alloc);
 
-pub const ReturnStmt = struct {
-    const Self = @This();
+    var output: std.Io.Writer.Allocating = .init(alloc);
+    try ast.print(&output.writer);
+    const printed = output.toArrayList().items;
 
-    value: ?Expr,
-    cursor: Cursor,
-    file_path: []const u8,
-    file_content: []const u8,
-
-    pub fn print(self: Self, w: *Writer, indent: usize) void {
-        print_nindent(w, indent);
-        if (self.value) |value| {
-            w.print("return ", .{}) catch unreachable;
-            value.print(w);
-            w.print(";", .{}) catch unreachable;
-        } else {
-            w.print("return;", .{}) catch unreachable;
-        }
-    }
-};
-
-fn print_nindent(w: *Writer, n: usize) void {
-    for (0..n) |_| {
-        w.print("    ", .{}) catch unreachable;
-    }
+    try std.testing.expect(std.mem.indexOf(u8, printed, "var uninit: [4]u8;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "var flag: bool = true;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "elseif (x == 0)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "return (-x);") != null);
 }

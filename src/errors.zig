@@ -1,22 +1,20 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-const lexer_pkg = @import("lexer.zig");
+const ast_pkg = @import("ast.zig");
 
-const Cursor = lexer_pkg.Cursor;
-
-const panic = std.debug.panic;
+const SourceLocation = ast_pkg.SourceLocation;
 
 pub fn print_error_line(
     comptime fmt: []const u8,
     args: anytype,
-    file_path: []const u8,
-    content: []const u8,
-    cursor: Cursor,
+    location: SourceLocation,
 ) void {
     if (builtin.is_test) return;
+    const content = location.file_content;
+    const cursor = location.cursor;
     if (content.len == 0) {
-        std.debug.print("\n{s}: ", .{file_path});
+        std.debug.print("\n{s}: ", .{location.file_path});
         std.debug.print(fmt ++ "\n", args);
         return;
     }
@@ -24,11 +22,11 @@ pub fn print_error_line(
     var begin: usize = @min(cursor.pos, content.len - 1);
     var end: usize = @min(cursor.pos, content.len);
 
-    var nb_line: usize = 3;
+    var line_count: usize = 3;
     while (true) {
         if (begin == 0) break;
-        if (content[begin] == '\n' and nb_line == 0) break;
-        if (content[begin] == '\n') nb_line -= 1;
+        if (content[begin] == '\n' and line_count == 0) break;
+        if (content[begin] == '\n') line_count -= 1;
         begin -= 1;
     }
     while (begin > 0 and content[begin] != '\n') begin -= 1;
@@ -43,7 +41,7 @@ pub fn print_error_line(
     std.debug.print(
         "\n" ++ GREEN_TAG ++ "{s}:{}:{}" ++ END_TAG ++ " ",
         .{
-            file_path,
+            location.file_path,
             cursor.row + 1,
             cursor.col,
         },

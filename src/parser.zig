@@ -6,10 +6,12 @@ const ast_pkg = @import("ast.zig");
 const Lexer = lexer_pkg.Lexer;
 const Cursor = lexer_pkg.Cursor;
 const Allocator = std.mem.Allocator;
+const SourceLocation = ast_pkg.SourceLocation;
 const ProgramDecl = ast_pkg.ProgramDecl;
 const StructFieldDecl = ast_pkg.StructFieldDecl;
 const StructFieldInit = ast_pkg.StructFieldInit;
 const Stmt = ast_pkg.Stmt;
+const ElseIfBranch = ast_pkg.ElseIfBranch;
 const BlockStmt = ast_pkg.BlockStmt;
 const Expr = ast_pkg.Expr;
 const UnaryOp = ast_pkg.UnaryOp;
@@ -19,6 +21,14 @@ const Ast = ast_pkg.Ast;
 const Arg = ast_pkg.Arg;
 
 const panic = std.debug.panic;
+
+fn make_location(l: *const Lexer, cursor: Cursor) SourceLocation {
+    return .{
+        .cursor = cursor,
+        .file_path = l.file_path,
+        .file_content = l.content,
+    };
+}
 
 pub fn parse(l: *Lexer, alloc: Allocator) !Ast {
     l.reset();
@@ -47,30 +57,30 @@ fn parse_import_decl(l: *Lexer) ProgramDecl {
     l.eat(.import_);
     l.expect(.str);
     const import_path = l.name.as_str(l.content);
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.str);
     l.eat(.semicolon);
-    return ProgramDecl.create_import(import_path, l.file_path, cursor, l.content);
+    return ProgramDecl.create_import(import_path, location);
 }
 
 fn parse_type(l: *Lexer, alloc: Allocator) error{OutOfMemory}!TypeExpr {
     if (l.token == .prod) {
-        const cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.prod);
 
         const pointee_type = try alloc.create(TypeExpr);
         pointee_type.* = try parse_type(l, alloc);
-        return TypeExpr.create_pointer(pointee_type, l.file_path, cursor, l.content);
+        return TypeExpr.create_pointer(pointee_type, location);
     }
 
     if (l.token == .obracket) {
-        const cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.obracket);
         if (l.token == .cbracket) {
             l.eat(.cbracket);
             const element_type = try alloc.create(TypeExpr);
             element_type.* = try parse_type(l, alloc);
-            return TypeExpr.create_slice(element_type, l.file_path, cursor, l.content);
+            return TypeExpr.create_slice(element_type, location);
         }
         l.expect(.int);
         const raw_length = l.integer_value.?;
@@ -83,14 +93,14 @@ fn parse_type(l: *Lexer, alloc: Allocator) error{OutOfMemory}!TypeExpr {
 
         const element_type = try alloc.create(TypeExpr);
         element_type.* = try parse_type(l, alloc);
-        return TypeExpr.create_array(element_type, length, l.file_path, cursor, l.content);
+        return TypeExpr.create_array(element_type, length, location);
     }
 
     l.expect(.id);
     const name = l.name.as_str(l.content);
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.id);
-    return TypeExpr.create_named(name, l.file_path, cursor, l.content);
+    return TypeExpr.create_named(name, location);
 }
 
 fn parse_struct_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
@@ -98,7 +108,7 @@ fn parse_struct_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
 
     l.expect(.id);
     const name = l.name.as_str(l.content);
-    const name_cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.id);
 
     l.eat(.obrace);
@@ -106,7 +116,7 @@ fn parse_struct_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     while (l.token != .cbrace) {
         l.expect(.id);
         const field_name = l.name.as_str(l.content);
-        const field_cursor = l.previous_cursor;
+        const field_location = make_location(l, l.previous_cursor);
         l.eat(.id);
 
         l.eat(.colon);
@@ -115,9 +125,7 @@ fn parse_struct_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
         try fields.append(alloc, .{
             .name = field_name,
             .type_ = field_type,
-            .cursor = field_cursor,
-            .file_path = l.file_path,
-            .file_content = l.content,
+            .location = field_location,
         });
 
         if (l.token == .comma) {
@@ -128,7 +136,7 @@ fn parse_struct_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     }
     l.eat(.cbrace);
 
-    return ProgramDecl.create_struct(name, fields, l.file_path, name_cursor, l.content);
+    return ProgramDecl.create_struct(name, fields, location);
 }
 
 fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
@@ -136,8 +144,8 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
 
     // parse fn signature
     l.expect(.id);
-    const id = l.name.as_str(l.content);
-    const name_cursor = l.previous_cursor;
+    const name = l.name.as_str(l.content);
+    const location = make_location(l, l.previous_cursor);
     var args: std.ArrayList(Arg) = .empty;
     l.eat(.id);
 
@@ -164,7 +172,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     var return_type: ?TypeExpr = null;
     if (l.token != .obrace) {
         const parsed_return_type = try parse_type(l, alloc);
-        switch (parsed_return_type.as) {
+        switch (parsed_return_type.kind) {
             .named => |return_type_name| {
                 if (std.mem.eql(u8, return_type_name, "void")) {
                     panic("void return type must not be mentioned", .{});
@@ -178,7 +186,7 @@ fn parse_fn_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
     // parse fn body
     const body = try parse_block_stmt(l, alloc);
 
-    return ProgramDecl.create_fn(id, args, body, return_type, l.file_path, name_cursor, l.content);
+    return ProgramDecl.create_fn(name, args, body, return_type, location);
 }
 
 fn parse_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
@@ -211,28 +219,30 @@ fn parse_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
 }
 
 fn parse_return_stmt(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Stmt {
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.return_);
     if (l.token == .semicolon) {
         l.eat(.semicolon);
-        return Stmt.create_return(null, l.file_path, cursor, l.content);
+        return Stmt.create_return(null, location);
     }
     const value = try parse_expr(l, alloc);
     l.eat(.semicolon);
-    return Stmt.create_return(value, l.file_path, cursor, l.content);
+    return Stmt.create_return(value, location);
 }
 
 fn parse_no_var_decl_stmt(l: *Lexer, alloc: Allocator) !Stmt {
     const lhs = try parse_expr(l, alloc);
     if (l.token == .assign) {
+        const location = make_location(l, l.previous_cursor);
         l.eat(.assign);
         const rhs = try parse_expr(l, alloc);
-        return Stmt.create_assign(lhs, rhs);
+        return Stmt.create_assign(lhs, rhs, location);
     }
-    return Stmt.create_no_assign(lhs);
+    return Stmt.create_expr(lhs, lhs.location);
 }
 
 fn parse_var_decl_stmt(l: *Lexer, alloc: Allocator) !Stmt {
+    const location = make_location(l, l.previous_cursor);
     l.eat(.var_);
     l.expect(.id);
     const name = l.name.as_str(l.content);
@@ -244,58 +254,53 @@ fn parse_var_decl_stmt(l: *Lexer, alloc: Allocator) !Stmt {
         l.eat(.assign);
         expr = try parse_expr(l, alloc);
     }
-    return Stmt.create_declare_and_assign(name, type_, expr);
+    return Stmt.create_var_decl(name, type_, expr, location);
 }
 
 fn parse_if_stmt(l: *Lexer, alloc: Allocator) !Stmt {
+    const location = make_location(l, l.previous_cursor);
     l.eat(.if_);
-    const if_eval = try parse_expr(l, alloc);
-    const if_body = try parse_block_stmt(l, alloc);
-    var elseif_evals: std.ArrayList(Expr) = .empty;
-    var elseif_thens: std.ArrayList(BlockStmt) = .empty;
+    const condition = try parse_expr(l, alloc);
+    const then_body = try parse_block_stmt(l, alloc);
+    var else_if_branches: std.ArrayList(ElseIfBranch) = .empty;
 
     while (l.token == .elseif) {
         l.eat(.elseif);
-        const eval = try parse_expr(l, alloc);
-
-        const then = try parse_block_stmt(l, alloc);
-        try elseif_evals.append(alloc, eval);
-        try elseif_thens.append(alloc, then);
+        const branch_condition = try parse_expr(l, alloc);
+        const branch_body = try parse_block_stmt(l, alloc);
+        try else_if_branches.append(alloc, .{
+            .condition = branch_condition,
+            .body = branch_body,
+        });
     }
 
-    var else_then: ?BlockStmt = null;
-
+    var else_body: ?BlockStmt = null;
     if (l.token == .else_) {
         l.eat(.else_);
-        else_then = try parse_block_stmt(l, alloc);
+        else_body = try parse_block_stmt(l, alloc);
     }
 
-    return Stmt.create_if(
-        if_eval,
-        if_body,
-        elseif_evals,
-        elseif_thens,
-        else_then,
-    );
+    return Stmt.create_if(condition, then_body, else_if_branches, else_body, location);
 }
 
 fn parse_while_stmt(l: *Lexer, alloc: Allocator) !Stmt {
+    const location = make_location(l, l.previous_cursor);
     l.eat(.while_);
     const condition = try parse_expr(l, alloc);
     const body = try parse_block_stmt(l, alloc);
-    return Stmt.create_while(condition, body);
+    return Stmt.create_while(condition, body, location);
 }
 
 fn parse_break_stmt(l: *Lexer) Stmt {
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.break_);
-    return Stmt.create_break(l.file_path, cursor, l.content);
+    return Stmt.create_break(location);
 }
 
 fn parse_continue_stmt(l: *Lexer) Stmt {
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.continue_);
-    return Stmt.create_continue(l.file_path, cursor, l.content);
+    return Stmt.create_continue(location);
 }
 
 fn parse_block_stmt(l: *Lexer, alloc: Allocator) !BlockStmt {
@@ -315,15 +320,13 @@ fn create_binary_expr(
     operator: BinaryOp,
     left: Expr,
     right: Expr,
-    file_path: []const u8,
-    cursor: Cursor,
-    file_content: []const u8,
+    location: SourceLocation,
 ) error{OutOfMemory}!Expr {
     const left_expr = try alloc.create(Expr);
     left_expr.* = left;
     const right_expr = try alloc.create(Expr);
     right_expr.* = right;
-    return Expr.create_binary(operator, left_expr, right_expr, file_path, cursor, file_content);
+    return Expr.create_binary(operator, left_expr, right_expr, location);
 }
 
 fn parse_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
@@ -334,10 +337,10 @@ fn parse_or_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     var left = try parse_and_expr(l, alloc);
 
     while (l.token == .or_) {
-        const operator_cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.or_);
         const right = try parse_and_expr(l, alloc);
-        left = try create_binary_expr(alloc, .or_, left, right, l.file_path, operator_cursor, l.content);
+        left = try create_binary_expr(alloc, .or_, left, right, location);
     }
 
     return left;
@@ -347,10 +350,10 @@ fn parse_and_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     var left = try parse_comparison_expr(l, alloc);
 
     while (l.token == .and_) {
-        const operator_cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.and_);
         const right = try parse_comparison_expr(l, alloc);
-        left = try create_binary_expr(alloc, .and_, left, right, l.file_path, operator_cursor, l.content);
+        left = try create_binary_expr(alloc, .and_, left, right, location);
     }
 
     return left;
@@ -369,11 +372,11 @@ fn parse_comparison_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
             .ge => .greater_equal,
             else => break,
         };
-        const operator_cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.nexti();
 
         const right = try parse_additive_expr(l, alloc);
-        left = try create_binary_expr(alloc, operator, left, right, l.file_path, operator_cursor, l.content);
+        left = try create_binary_expr(alloc, operator, left, right, location);
     }
 
     return left;
@@ -384,11 +387,11 @@ fn parse_additive_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
 
     while (l.token == .plus or l.token == .minus) {
         const operator: BinaryOp = if (l.token == .plus) .add else .subtract;
-        const operator_cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.nexti();
 
         const right = try parse_multiplicative_expr(l, alloc);
-        left = try create_binary_expr(alloc, operator, left, right, l.file_path, operator_cursor, l.content);
+        left = try create_binary_expr(alloc, operator, left, right, location);
     }
 
     return left;
@@ -404,11 +407,11 @@ fn parse_multiplicative_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Exp
             .modulo => .modulo,
             else => break,
         };
-        const operator_cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.nexti();
 
         const right = try parse_unary_expr(l, alloc);
-        left = try create_binary_expr(alloc, operator, left, right, l.file_path, operator_cursor, l.content);
+        left = try create_binary_expr(alloc, operator, left, right, location);
     }
 
     return left;
@@ -416,22 +419,22 @@ fn parse_multiplicative_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Exp
 
 fn parse_unary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     if (l.token == .ampersand) {
-        const operator_cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.ampersand);
 
         const operand_expr = try alloc.create(Expr);
         operand_expr.* = try parse_unary_expr(l, alloc);
-        return Expr.create_address_of(operand_expr, l.file_path, operator_cursor, l.content);
+        return Expr.create_address_of(operand_expr, location);
     }
 
     if (l.token == .minus or l.token == .not_) {
         const operator: UnaryOp = if (l.token == .minus) .negate else .not_;
-        const operator_cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.nexti();
 
         const operand_expr = try alloc.create(Expr);
         operand_expr.* = try parse_unary_expr(l, alloc);
-        return Expr.create_unary(operator, operand_expr, l.file_path, operator_cursor, l.content);
+        return Expr.create_unary(operator, operand_expr, location);
     }
 
     return parse_postfix_expr(l, alloc);
@@ -444,35 +447,24 @@ fn parse_postfix_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         if (l.token == .dot) {
             l.eat(.dot);
             if (l.token == .prod) {
-                const deref_cursor = l.previous_cursor;
+                const location = make_location(l, l.previous_cursor);
                 l.eat(.prod);
 
                 const object_expr = try alloc.create(Expr);
                 object_expr.* = expr;
-                expr = Expr.create_deref(
-                    object_expr,
-                    l.file_path,
-                    deref_cursor,
-                    l.content,
-                );
+                expr = Expr.create_deref(object_expr, location);
             } else {
                 l.expect(.id);
                 const field_name = l.name.as_str(l.content);
-                const field_cursor = l.previous_cursor;
+                const location = make_location(l, l.previous_cursor);
                 l.eat(.id);
 
                 const object_expr = try alloc.create(Expr);
                 object_expr.* = expr;
-                expr = Expr.create_field_access(
-                    object_expr,
-                    field_name,
-                    l.file_path,
-                    field_cursor,
-                    l.content,
-                );
+                expr = Expr.create_field_access(object_expr, field_name, location);
             }
         } else {
-            const index_cursor = l.previous_cursor;
+            const location = make_location(l, l.previous_cursor);
             l.eat(.obracket);
             const index_expr = try alloc.create(Expr);
             index_expr.* = try parse_expr(l, alloc);
@@ -480,13 +472,7 @@ fn parse_postfix_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
 
             const object_expr = try alloc.create(Expr);
             object_expr.* = expr;
-            expr = Expr.create_index_access(
-                object_expr,
-                index_expr,
-                l.file_path,
-                index_cursor,
-                l.content,
-            );
+            expr = Expr.create_index_access(object_expr, index_expr, location);
         }
     }
 
@@ -505,14 +491,9 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
             return parse_fn_call_expr(l, alloc);
         }
         const name = l.name.as_str(l.content);
-        const cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.id);
-        return Expr.create_var(
-            name,
-            l.file_path,
-            cursor,
-            l.content,
-        );
+        return Expr.create_identifier(name, location);
     } else if (l.token == .at) {
         const after_at = l.nextl();
         if (after_at.token == .id and after_at.nextl().token == .oparen) {
@@ -535,30 +516,20 @@ fn parse_primary_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         return parse_cstr(l);
     } else if (l.token == .int) {
         const integer = l.integer_value.?;
-        const cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.int);
-        return Expr.create_int(
-            integer,
-            l.file_path,
-            cursor,
-            l.content,
-        );
+        return Expr.create_int(integer, location);
     } else if (l.token == .bool_) {
         const value = l.bool_value.?;
-        const cursor = l.previous_cursor;
+        const location = make_location(l, l.previous_cursor);
         l.eat(.bool_);
-        return Expr.create_bool(
-            value,
-            l.file_path,
-            cursor,
-            l.content,
-        );
+        return Expr.create_bool(value, location);
     }
     panic("parse_expr panics with {}, name: {s}", .{ l.token, l.name.as_str(l.content) });
 }
 
 fn parse_slice_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.at);
     l.eat(.id);
     l.eat(.oparen);
@@ -575,11 +546,11 @@ fn parse_slice_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     end_expr.* = try parse_expr(l, alloc);
     l.eat(.cparen);
 
-    return Expr.create_slice_expr(object_expr, start_expr, end_expr, l.file_path, cursor, l.content);
+    return Expr.create_slice_expr(object_expr, start_expr, end_expr, location);
 }
 
 fn parse_cast_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.at);
     l.eat(.id);
     l.eat(.oparen);
@@ -591,14 +562,14 @@ fn parse_cast_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     operand_expr.* = try parse_expr(l, alloc);
     l.eat(.cparen);
 
-    return Expr.create_cast(target_type, operand_expr, l.file_path, cursor, l.content);
+    return Expr.create_cast(target_type, operand_expr, location);
 }
 
 fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     l.eat(.at);
     l.expect(.id);
     const type_name = l.name.as_str(l.content);
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.id);
     l.eat(.obrace);
 
@@ -607,7 +578,7 @@ fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         l.eat(.dot);
         l.expect(.id);
         const field_name = l.name.as_str(l.content);
-        const field_cursor = l.previous_cursor;
+        const field_location = make_location(l, l.previous_cursor);
         l.eat(.id);
 
         l.eat(.assign);
@@ -616,9 +587,7 @@ fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
         try fields.append(alloc, .{
             .name = field_name,
             .value = value,
-            .cursor = field_cursor,
-            .file_path = l.file_path,
-            .file_content = l.content,
+            .location = field_location,
         });
 
         if (l.token == .comma) {
@@ -629,11 +598,11 @@ fn parse_struct_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     }
     l.eat(.cbrace);
 
-    return Expr.create_struct_init(type_name, fields, l.file_path, cursor, l.content);
+    return Expr.create_struct_init(type_name, fields, location);
 }
 
 fn parse_array_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.obracket);
 
     var elements: std.ArrayList(Expr) = .empty;
@@ -649,35 +618,25 @@ fn parse_array_init_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     }
     l.eat(.cbracket);
 
-    return Expr.create_array_init(elements, l.file_path, cursor, l.content);
+    return Expr.create_array_init(elements, location);
 }
 
 fn parse_str(l: *Lexer) !Expr {
     const raw_str = l.name.as_str(l.content);
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.str);
-    return Expr.create_str(
-        raw_str,
-        l.file_path,
-        cursor,
-        l.content,
-    );
+    return Expr.create_string(raw_str, location);
 }
 
 fn parse_cstr(l: *Lexer) !Expr {
     const raw_str = l.name.as_str(l.content);
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.cstr);
-    return Expr.create_cstr(
-        raw_str,
-        l.file_path,
-        cursor,
-        l.content,
-    );
+    return Expr.create_c_string(raw_str, location);
 }
 
 fn parse_syscall_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.hash);
     l.expect(.id);
     const syscall_name = l.name.as_str(l.content);
@@ -696,12 +655,12 @@ fn parse_syscall_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     }
     l.eat(.cparen);
 
-    return Expr.create_syscall(syscall_name, args, l.file_path, cursor, l.content);
+    return Expr.create_syscall(syscall_name, args, location);
 }
 
 fn parse_fn_call_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     const fn_name = l.name.as_str(l.content);
-    const cursor = l.previous_cursor;
+    const location = make_location(l, l.previous_cursor);
     l.eat(.id);
     l.eat(.oparen);
     var args: std.ArrayList(Expr) = .empty;
@@ -718,5 +677,5 @@ fn parse_fn_call_expr(l: *Lexer, alloc: Allocator) error{OutOfMemory}!Expr {
     }
     l.eat(.cparen);
 
-    return Expr.create_fn_call(fn_name, args, l.file_path, cursor, l.content);
+    return Expr.create_fn_call(fn_name, args, location);
 }

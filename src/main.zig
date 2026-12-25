@@ -14,7 +14,7 @@ const FnInfo = types_pkg.FnInfo;
 const LoaderErr = loader_pkg.LoaderErr;
 const SemaErr = sema_pkg.SemaErr;
 const SemaResult = sema_pkg.SemaResult;
-const FnInfoDecl = ast_pkg.FnSignDecl;
+const FnSignature = ast_pkg.FnSignature;
 
 const load_program = loader_pkg.load_program;
 const sema = sema_pkg.sema;
@@ -60,7 +60,7 @@ pub fn main(init: std.process.Init) !void {
     if (options.ast) {
         var ast_writer: std.Io.Writer.Allocating = .init(alloc);
         defer ast_writer.deinit();
-        ast.print(&ast_writer.writer);
+        try ast.print(&ast_writer.writer);
 
         std.debug.print("ast: \n{s}\n=================\n", .{ast_writer.toArrayList().items});
     }
@@ -131,7 +131,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var w: std.Io.Writer.Allocating = .init(alloc);
-    ast.print(&w.writer);
+    try ast.print(&w.writer);
 }
 
 fn parse_args(args: []const []const u8, options: *Options) void {
@@ -168,6 +168,7 @@ fn parse_args(args: []const []const u8, options: *Options) void {
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(ast_pkg);
     std.testing.refAllDecls(lexer_pkg);
     std.testing.refAllDecls(loader_pkg);
     std.testing.refAllDecls(sema_pkg);

@@ -128,7 +128,7 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .bool_op;
             },
-            .else_, .if_, .elseif, .struct_, .var_, .fn_, .while_, .break_, .continue_, .return_ => |t| {
+            .else_, .if_, .elseif, .struct_, .var_, .fn_, .while_, .break_, .continue_, .return_, .import_ => |t| {
                 l.token = t;
                 l.tokenType = .keyword;
             },
@@ -386,6 +386,9 @@ pub const Lexer = struct {
             } else if (eql("return", l.name.as_str(l.content))) {
                 l.set_token(.return_);
                 return true;
+            } else if (eql("import", l.name.as_str(l.content))) {
+                l.set_token(.import_);
+                return true;
             } else if (eql("true", l.name.as_str(l.content))) {
                 l.set_token(.bool_);
                 l.bool_value = true;
@@ -554,6 +557,7 @@ const TokenKind = enum {
     break_,
     continue_,
     return_,
+    import_,
 
     // primary
     int,
@@ -607,6 +611,7 @@ const TokenKind = enum {
             .break_ => "break",
             .continue_ => "continue",
             .return_ => "return",
+            .import_ => "import",
             .int => "int",
             .float => "float",
             .bool_ => "bool",
@@ -1320,6 +1325,27 @@ test "lex c-string literals without colliding with c identifiers" {
     l.nexti();
     try expectStrings("count", l.name.as_str(l.content));
     try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex import statement" {
+    const source_code =
+        \\import "lib/math.sub";
+    ;
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectStrings("import", l.name.as_str(l.content));
+    try expectEqual(.import_, l.token);
+
+    l.nexti();
+    try expectStrings("lib/math.sub", l.name.as_str(l.content));
+    try expectEqual(.str, l.token);
+
+    l.nexti();
+    try expectEqual(.semicolon, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

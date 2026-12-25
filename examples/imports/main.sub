@@ -1,0 +1,11 @@
+import "lib/math.sub";
+import "lib/io.sub";
+import "shared/types.sub";
+
+fn main() {
+    var first: FibPair = make_fib_pair(10);
+    write_fib_pair(first);
+    #write(1, c" ", 1);
+    var second: FibPair = make_fib_pair(20);
+    write_fib_pair(second);
+}

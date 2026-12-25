@@ -343,6 +343,7 @@ pub fn sema(
     // Pass 1: register struct names and function signatures
     for (ast.decls.items) |decl| {
         switch (decl) {
+            .import_decl => {},
             .struct_decl => |struct_decl| {
                 if (result.lookup_type_by_name(struct_decl.name) != null) {
                     print_error_line(
@@ -397,7 +398,7 @@ pub fn sema(
     // Pass 3: validate function signatures and bodies
     for (ast.decls.items) |decl| {
         switch (decl) {
-            .struct_decl => {},
+            .import_decl, .struct_decl => {},
             .fn_decl => |fn_decl| try sema_fn_decl(alloc, fn_decl, &result),
         }
     }

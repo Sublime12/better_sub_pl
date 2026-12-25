@@ -37,8 +37,20 @@ fn parse_decl(l: *Lexer, alloc: Allocator) !ProgramDecl {
         return parse_fn_decl(l, alloc);
     } else if (l.token == .struct_) {
         return parse_struct_decl(l, alloc);
+    } else if (l.token == .import_) {
+        return parse_import_decl(l);
     }
     panic("panic in parse_decl with {}", .{l.token});
+}
+
+fn parse_import_decl(l: *Lexer) ProgramDecl {
+    l.eat(.import_);
+    l.expect(.str);
+    const import_path = l.name.as_str(l.content);
+    const cursor = l.previous_cursor;
+    l.eat(.str);
+    l.eat(.semicolon);
+    return ProgramDecl.create_import(import_path, l.file_path, cursor, l.content);
 }
 
 fn parse_type(l: *Lexer, alloc: Allocator) error{OutOfMemory}!TypeExpr {

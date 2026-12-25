@@ -1,0 +1,25 @@
+import "../shared/types.sub";
+import "../main.sub";
+
+fn fibonacci(n: u64) u64 {
+    if n <= 1 {
+        return n;
+    }
+    var a: u64 = 0;
+    var b: u64 = 1;
+    var index: u64 = 2;
+    while index <= n {
+        var next: u64 = a + b;
+        a = b;
+        b = next;
+        index = index + 1;
+    }
+    return b;
+}
+
+fn make_fib_pair(n: u64) FibPair {
+    return @FibPair{
+        .index = n,
+        .value = fibonacci(n),
+    };
+}

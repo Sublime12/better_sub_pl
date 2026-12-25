@@ -10,6 +10,17 @@ Single-line comments start with `//`:
 // this is a comment
 ```
 
+### Multi-File Imports
+Source files can import other `.sub` files with top-level `import` statements:
+```sub
+import "lib/math.sub";
+import "lib/io.sub";
+```
+
+- Paths are resolved relative to the importing file's directory.
+- Imports share a flat global scope (all imported `struct` and `fn` declarations are merged into the program).
+- Imported files are deduplicated by resolved path, so diamond and circular imports are handled automatically without duplicate declarations.
+
 ### Primitive Types & Strict Typing
 - `u8` (1-byte unsigned integer)
 - `i32` (4-byte signed integer)

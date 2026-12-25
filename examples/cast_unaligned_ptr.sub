@@ -1,6 +1,6 @@
 fn main() {
     var buf: [8]u8;
     var unaligned: *u8 = &buf[1];
-    var bad: *i32 = @cast(*i32, unaligned);
+    var bad: *i32 = unaligned as *i32;
     bad.* = 42;
 }

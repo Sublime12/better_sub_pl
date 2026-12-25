@@ -44,7 +44,7 @@ fn main() {
     }
     if read_count == 10 {
         // First 10 bytes of examples/helloworld.sub are "fn main() "
-        var prefix: []u8 = @slice(read_buf, 0, @cast(u64, read_count));
+        var prefix: []u8 = @slice(read_buf, 0, read_count as u64);
         write_slice(1, prefix);
     }
 

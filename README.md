@@ -33,18 +33,18 @@ import "lib/math.sub";  // user file (resolved relative to the importing file)
 - `f32`, `f64` (4-byte / 8-byte IEEE-754 floating-point numbers)
 - `bool` (1-byte boolean, literals `true` / `false`)
 
-Implicit numeric conversions between typed expressions are forbidden (including `f32` <-> `f64` and integer <-> float). Untyped integer literals (such as `0`, `65`, `5000000000`, `18446744073709551615`) adapt to the expected or peer integer type when their value fits in range, and untyped float literals (such as `1.5`, `-3.7`) adapt to `f32` or `f64`; otherwise use `@cast(DestType, expr)`.
+Implicit numeric conversions between typed expressions are forbidden (including `f32` <-> `f64` and integer <-> float). Untyped integer literals (such as `0`, `65`, `5000000000`, `18446744073709551615`) adapt to the expected or peer integer type when their value fits in range, and untyped float literals (such as `1.5`, `-3.7`) adapt to `f32` or `f64`; otherwise use `expr as DestType`.
 
-### Safe Explicit Casts (`@cast`)
+### Safe Explicit Casts (`as`)
 ```sub
 var a: i32 = 65;
-var b: u8 = @cast(u8, a);
-var index: u64 = @cast(u64, a);
-var ratio: f64 = @cast(f64, a);
-var truncated: i32 = @cast(i32, -3.7); // -3 (truncates toward zero)
+var b: u8 = a as u8;
+var index: u64 = a as u64;
+var ratio: f64 = a as f64;
+var truncated: i32 = -3.7 as i32; // -3 (truncates toward zero)
 ```
 
-- `@cast(DestType, value)` converts between any numeric types (`i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`) with runtime range checking, or between pointer types (`*T` -> `*U`) with runtime alignment checking.
+- `value as DestType` converts between any numeric types (`i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`) with runtime range checking, or between pointer types (`*T` -> `*U`) with runtime alignment checking.
 - Float-to-integer casts truncate toward zero (C convention: `3.7` -> `3`, `-3.7` -> `-3`) and fail on `NaN`, `±inf`, or out-of-range values.
 - If the runtime value cannot be represented in `DestType` (e.g. negative value cast to an unsigned type, overflow/underflow, `NaN`/`±inf` to integer, or misaligned pointer), the program prints `invalid cast` to `stderr` and exits with code `1`.
 
@@ -58,6 +58,7 @@ Local variables declared with `var` are mutable within their lexical scope. Decl
 
 ### Operators and Precedence
 - **Unary:** `-x`, `!x`, `not x`, `&lvalue`
+- **Cast:** `value as Type`
 - **Postfix:** `value.field`, `value[index]`, `pointer.*`
 - **Multiplicative:** `*`, `/`, `%`
 - **Additive:** `+`, `-`

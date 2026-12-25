@@ -888,7 +888,7 @@ fn resolve_strict_integer_pair(
 
     if (!is_integer_type(left_type_id) or !is_integer_type(right_type_id) or left_type_id.? != right_type_id.?) {
         print_error_line(
-            "integer operator requires identical operand types (use @cast for explicit conversion)",
+            "integer operator requires identical operand types (use 'as' for explicit conversion)",
             .{},
             operator_expr.location,
         );
@@ -929,7 +929,7 @@ fn resolve_strict_float_pair(
 
     if (!is_float_type(left_type_id) or !is_float_type(right_type_id) or left_type_id.? != right_type_id.?) {
         print_error_line(
-            "float operator requires identical operand types (use @cast for explicit conversion)",
+            "float operator requires identical operand types (use 'as' for explicit conversion)",
             .{},
             operator_expr.location,
         );
@@ -1529,7 +1529,7 @@ fn sema_expr(
 
             if (!both_numeric and !both_pointers) {
                 print_error_line(
-                    "@cast requires either two numeric types or two pointer types (target '{s}')",
+                    "'as' cast requires either two numeric types or two pointer types (target '{s}')",
                     .{destination_type.name},
                     cast_expr.target_type.location,
                 );
@@ -2073,7 +2073,7 @@ test "sema operators and expressions validation" {
     _ = try test_run_sema(alloc,
         \\fn main() {
         \\    var ch: u8 = 60 + 5;
-        \\    var total: i32 = (@cast(i32, ch) + 10) * 2 - 4 / 2 + 7 % 3;
+        \\    var total: i32 = (ch as i32 + 10) * 2 - 4 / 2 + 7 % 3;
         \\    var negated: i32 = -total;
         \\    var check: bool = negated < total and ch == 65 and ch != 66 and !false and not (1 >= 2);
         \\    var same_bool: bool = (check == true) or (check != false);
@@ -2359,7 +2359,7 @@ test "sema i64, u64, mutable pointers, and immutability rules" {
         \\    var x: i32 = 1;
         \\    var bytes: [2]u8 = "AB";
         \\    var count: u64 = 10000000000;
-        \\    var box: Box = @Box{ .value = @cast(i64, count) };
+        \\    var box: Box = @Box{ .value = count as i64 };
         \\    var slot: *u8 = mutate_through_pointer(&x, &bytes[0], &box);
         \\    slot.* = 66;
         \\}
@@ -2555,7 +2555,7 @@ test "sema slice types, slicing, coercion, properties, and validation errors" {
     ));
 }
 
-test "sema strict integer typing, u64-only indexing, and @cast validation" {
+test "sema strict integer typing, u64-only indexing, and as-cast validation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -2564,14 +2564,14 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
     _ = try test_run_sema(alloc,
         \\fn main() {
         \\    var byte_value: u8 = 65;
-        \\    var signed32: i32 = @cast(i32, byte_value);
-        \\    var signed64: i64 = @cast(i64, signed32);
-        \\    var unsigned64: u64 = @cast(u64, signed64);
-        \\    var back_byte: u8 = @cast(u8, unsigned64);
+        \\    var signed32: i32 = byte_value as i32;
+        \\    var signed64: i64 = signed32 as i64;
+        \\    var unsigned64: u64 = signed64 as u64;
+        \\    var back_byte: u8 = unsigned64 as u8;
         \\    var bytes: [3]u8 = "ABC";
         \\    var idx: u64 = 1;
         \\    var b1: u8 = bytes[idx];
-        \\    var b2: u8 = bytes[@cast(u64, signed32)];
+        \\    var b2: u8 = bytes[signed32 as u64];
         \\    var sub: []u8 = @slice(bytes, idx, 3);
         \\    var b3: u8 = sub[0];
         \\    #write(1, &b1, 1);
@@ -2673,18 +2673,18 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
         \\}
     ));
 
-    // @cast requires two integer types or two pointer types
+    // 'as' cast requires two numeric types or two pointer types
     try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
         \\fn main() {
         \\    var flag: bool = true;
-        \\    var x: i32 = @cast(i32, flag);
+        \\    var x: i32 = flag as i32;
         \\}
     ));
 
     try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
         \\fn main() {
         \\    var x: i32 = 1;
-        \\    var flag: bool = @cast(bool, x);
+        \\    var flag: bool = x as bool;
         \\}
     ));
 
@@ -2692,8 +2692,8 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
     _ = try test_run_sema(alloc,
         \\fn main() {
         \\    var mem: *u8 = #mmap(0, 4096, 3, 34, -1, 0);
-        \\    var slice_ptr: *[]u8 = @cast(*[]u8, mem);
-        \\    var back: *u8 = @cast(*u8, slice_ptr);
+        \\    var slice_ptr: *[]u8 = mem as *[]u8;
+        \\    var back: *u8 = slice_ptr as *u8;
         \\    #munmap(back, 4096);
         \\}
     );
@@ -2702,7 +2702,7 @@ test "sema strict integer typing, u64-only indexing, and @cast validation" {
     try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
         \\fn main() {
         \\    var x: u64 = 0;
-        \\    var p: *u8 = @cast(*u8, x);
+        \\    var p: *u8 = x as *u8;
         \\}
     ));
 }
@@ -2790,9 +2790,9 @@ test "sema standard integer primitives (i8, u8, i16, u16, i32, u32, i64, u64)" {
         \\    var h: u64 = 18446744073709551615;
         \\    var neg_a: i8 = -a;
         \\    var neg_c: i16 = -c;
-        \\    var cast1: u16 = @cast(u16, b);
-        \\    var cast2: i32 = @cast(i32, neg_c);
-        \\    var cast3: u64 = @cast(u64, f);
+        \\    var cast1: u16 = b as u16;
+        \\    var cast2: i32 = neg_c as i32;
+        \\    var cast3: u64 = f as u64;
         \\    if neg_a == a and cast1 == 255 and cast2 > 0 and cast3 == 4294967295 and g < 0 and h > 0 and e < 0 and d == 65535 {
         \\        #exit(0);
         \\    }
@@ -2871,9 +2871,9 @@ test "sema floating-point primitives (f32, f64)" {
         \\    var a: f32 = 1.5;
         \\    var b: f32 = -3.75;
         \\    var c: f64 = 2.25;
-        \\    var d: f64 = @cast(f64, sum(a, b));
-        \\    var n: i32 = @cast(i32, -3.7);
-        \\    var f: f64 = @cast(f64, n);
+        \\    var d: f64 = sum(a, b) as f64;
+        \\    var n: i32 = -3.7 as i32;
+        \\    var f: f64 = n as f64;
         \\    if c > 1.0 and d < 0.0 and f == -3.0 {
         \\        #exit(0);
         \\    }

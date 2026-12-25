@@ -673,10 +673,10 @@ pub const CastExpr = struct {
     operand: *Expr,
 
     pub fn print(self: Self, writer: *Writer) Writer.Error!void {
-        try writer.print("@cast(", .{});
-        try self.target_type.print(writer);
-        try writer.print(", ", .{});
+        try writer.print("(", .{});
         try self.operand.print(writer);
+        try writer.print(" as ", .{});
+        try self.target_type.print(writer);
         try writer.print(")", .{});
     }
 };
@@ -967,6 +967,7 @@ test "ast print formats literals, var_decl, if/elseif/else, and return" {
         \\fn check(x: i32) i32 {
         \\    var uninit: [4]u8;
         \\    var flag: bool = true;
+        \\    var big: i64 = x as i64;
         \\    if x < 0 {
         \\        return -x;
         \\    } elseif x == 0 {
@@ -986,6 +987,7 @@ test "ast print formats literals, var_decl, if/elseif/else, and return" {
 
     try std.testing.expect(std.mem.indexOf(u8, printed, "var uninit: [4]u8;") != null);
     try std.testing.expect(std.mem.indexOf(u8, printed, "var flag: bool = true;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "var big: i64 = (x as i64);") != null);
     try std.testing.expect(std.mem.indexOf(u8, printed, "elseif (x == 0)") != null);
     try std.testing.expect(std.mem.indexOf(u8, printed, "return (-x);") != null);
 }

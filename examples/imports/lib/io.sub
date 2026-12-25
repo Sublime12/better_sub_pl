@@ -10,7 +10,7 @@ fn write_u64(value: u64) {
     var remaining: u64 = value;
     while remaining > 0 {
         pos = pos - 1;
-        var digit: u8 = @cast(u8, remaining % 10);
+        var digit: u8 = (remaining % 10) as u8;
         digits[pos] = digit + 48;
         remaining = remaining / 10;
     }

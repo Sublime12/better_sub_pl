@@ -1,5 +1,5 @@
 fn main() {
     var bytes: [3]u8 = "ABC";
     var index: i32 = -1;
-    #write(1, &bytes[@cast(u64, index)], 1);
+    #write(1, &bytes[index as u64], 1);
 }

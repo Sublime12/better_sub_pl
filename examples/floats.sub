@@ -65,26 +65,26 @@ fn main() {
         #write(1, c"D", 1);
     }
 
-    // E: @cast float <-> float and int -> float (including high-bit u64)
-    var widened: f64 = @cast(f64, sum_f32);
-    var narrowed: f32 = @cast(f32, widened);
-    var from_i8: f32 = @cast(f32, @cast(i8, -42));
-    var from_u32: f64 = @cast(f64, @cast(u32, 3000000000));
+    // E: as-cast float <-> float and int -> float (including high-bit u64)
+    var widened: f64 = sum_f32 as f64;
+    var narrowed: f32 = widened as f32;
+    var from_i8: f32 = -42 as i8 as f32;
+    var from_u32: f64 = 3000000000 as u32 as f64;
     var big_u64: u64 = 10000000000000000000;
-    var from_u64: f64 = @cast(f64, big_u64);
+    var from_u64: f64 = big_u64 as f64;
     if widened == 3.75 and narrowed == 3.75 and from_i8 == -42.0 and from_u32 == 3000000000.0 and from_u64 > 9000000000000000000.0 {
         #write(1, c"E", 1);
     }
 
-    // F: @cast float -> int truncates toward zero (C convention)
-    var pos_trunc: i32 = @cast(i32, 3.7);
-    var neg_trunc: i32 = @cast(i32, -3.7);
-    var u8_max_trunc: u8 = @cast(u8, 255.9);
-    var u8_neg_zero: u8 = @cast(u8, -0.5);
-    var i8_min_trunc: i8 = @cast(i8, -128.9);
+    // F: as-cast float -> int truncates toward zero (C convention)
+    var pos_trunc: i32 = 3.7 as i32;
+    var neg_trunc: i32 = -3.7 as i32;
+    var u8_max_trunc: u8 = 255.9 as u8;
+    var u8_neg_zero: u8 = -0.5 as u8;
+    var i8_min_trunc: i8 = -128.9 as i8;
     var f32_val: f32 = -9.9;
-    var from_f32: i32 = @cast(i32, f32_val);
-    var u64_from_high_f64: u64 = @cast(u64, 10000000000000000000.0);
+    var from_f32: i32 = f32_val as i32;
+    var u64_from_high_f64: u64 = 10000000000000000000.0 as u64;
     if pos_trunc == 3 and neg_trunc == -3 and u8_max_trunc == 255 and u8_neg_zero == 0 and i8_min_trunc == -128 and from_f32 == -9 and u64_from_high_f64 == 10000000000000000000 {
         #write(1, c"F", 1);
     }

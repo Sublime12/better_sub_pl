@@ -1,6 +1,6 @@
 fn main() {
     var big: f64 = 256.0;
-    var bad: u8 = @cast(u8, big);
+    var bad: u8 = big as u8;
     if bad == 0 {
         #write(1, c"X", 1);
     }

@@ -27,6 +27,8 @@ const print_error_line = errors_pkg.print_error_line;
 pub const I32_TYPE_ID: TypeId = 0;
 pub const U8_TYPE_ID: TypeId = 1;
 pub const BOOL_TYPE_ID: TypeId = 2;
+pub const I64_TYPE_ID: TypeId = 3;
+pub const U64_TYPE_ID: TypeId = 4;
 
 pub const SemaErr = error{
     OutOfMemory,
@@ -39,6 +41,7 @@ pub const SemaErr = error{
     MissingField,
     NotAStruct,
     NotAnArray,
+    NotAPointer,
     ArrayLengthMismatch,
     IndexOutOfBounds,
     RecursiveStruct,
@@ -46,6 +49,7 @@ pub const SemaErr = error{
     BreakOutsideLoop,
     ContinueOutsideLoop,
     InvalidAssignmentTarget,
+    InvalidAddressOfTarget,
     AssignToImmutable,
     ArgumentCountMismatch,
     DuplicateFunction,
@@ -83,12 +87,48 @@ pub const SemaResult = struct {
         return null;
     }
 
+    pub fn lookup_pointer_type(self: SemaResult, pointee_type_id: TypeId) ?TypeId {
+        for (self.types.items, 0..) |type_info, index| {
+            switch (type_info.kind) {
+                .pointer => |pointer_type| {
+                    if (pointer_type.pointee_type_id == pointee_type_id) {
+                        return index;
+                    }
+                },
+                else => {},
+            }
+        }
+        return null;
+    }
+
+    pub fn intern_pointer_type(self: *SemaResult, alloc: Allocator, pointee_type_id: TypeId) SemaErr!TypeId {
+        if (self.lookup_pointer_type(pointee_type_id)) |existing_id| {
+            return existing_id;
+        }
+        const pointee_type = self.get_type(pointee_type_id);
+        const pointer_name = try std.fmt.allocPrint(alloc, "*{s}", .{pointee_type.name});
+        const type_id = self.types.items.len;
+        try self.types.append(alloc, .{
+            .name = pointer_name,
+            .size = 8,
+            .alignment = 8,
+            .kind = .{ .pointer = .{
+                .pointee_type_id = pointee_type_id,
+            } },
+        });
+        return type_id;
+    }
+
     pub fn resolve_type_expr(self: SemaResult, type_expr: TypeExpr) ?TypeId {
         return switch (type_expr.as) {
             .named => |name| self.lookup_type_by_name(name),
             .array => |array_type| {
                 const element_type_id = self.resolve_type_expr(array_type.element_type.*) orelse return null;
                 return self.lookup_array_type(element_type_id, array_type.length);
+            },
+            .pointer => |pointer_type| {
+                const pointee_type_id = self.resolve_type_expr(pointer_type.pointee_type.*) orelse return null;
+                return self.lookup_pointer_type(pointee_type_id);
             },
         };
     }
@@ -125,6 +165,10 @@ pub const SemaResult = struct {
                     } },
                 });
                 return type_id;
+            },
+            .pointer => |pointer_type| {
+                const pointee_type_id = try self.resolve_or_create_type(alloc, pointer_type.pointee_type.*);
+                return self.intern_pointer_type(alloc, pointee_type_id);
             },
         }
     }
@@ -260,6 +304,7 @@ fn resolve_type_dependencies(
         .array => |array_type| {
             try resolve_type_dependencies(alloc, array_type.element_type.*, pending, states, result);
         },
+        .pointer => {},
     }
 }
 
@@ -385,7 +430,7 @@ fn sema_block(
                 });
             },
             .assign => |assign| {
-                if (!is_valid_lvalue(assign.lvalue)) {
+                if (!try is_valid_lvalue(alloc, assign.lvalue, decl_vars, result)) {
                     print_error_line(
                         "invalid assignment target",
                         .{},
@@ -405,19 +450,15 @@ fn sema_block(
                     );
                     return SemaErr.InvalidAssignmentTarget;
                 };
-                if (get_lvalue_root_var_name(assign.lvalue)) |root_name| {
-                    if (lookup_var(decl_vars.items, root_name)) |root_var| {
-                        if (!root_var.is_mutable) {
-                            print_error_line(
-                                "cannot assign to immutable parameter '{s}'",
-                                .{root_name},
-                                assign.lvalue.file_path,
-                                assign.lvalue.file_content,
-                                assign.lvalue.cursor,
-                            );
-                            return SemaErr.AssignToImmutable;
-                        }
-                    }
+                if (!try is_lvalue_mutable(alloc, assign.lvalue, decl_vars, result)) {
+                    print_error_line(
+                        "cannot assign to immutable parameter",
+                        .{},
+                        assign.lvalue.file_path,
+                        assign.lvalue.file_content,
+                        assign.lvalue.cursor,
+                    );
+                    return SemaErr.AssignToImmutable;
                 }
                 try validate_value_for_type(alloc, target_type_id, assign.rvalue, decl_vars, result);
             },
@@ -561,9 +602,9 @@ fn validate_value_for_type(
                         return SemaErr.ArrayLengthMismatch;
                     }
                 },
-                .struct_ => {
+                .struct_, .pointer => {
                     print_error_line(
-                        "cannot initialize struct type '{s}' with string literal",
+                        "cannot initialize type '{s}' with string literal",
                         .{target_type.name},
                         value_expr.file_path,
                         value_expr.file_content,
@@ -593,7 +634,16 @@ fn validate_value_for_type(
 
 fn is_integer_type(type_id: ?TypeId) bool {
     const resolved_type_id = type_id orelse return false;
-    return resolved_type_id == I32_TYPE_ID or resolved_type_id == U8_TYPE_ID;
+    return resolved_type_id == I32_TYPE_ID or
+        resolved_type_id == U8_TYPE_ID or
+        resolved_type_id == I64_TYPE_ID or
+        resolved_type_id == U64_TYPE_ID;
+}
+
+fn promote_integer_type(left_type_id: ?TypeId, right_type_id: ?TypeId) TypeId {
+    if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
+    if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
+    return I32_TYPE_ID;
 }
 
 fn check_condition_expr(
@@ -606,7 +656,7 @@ fn check_condition_expr(
     if (condition_type_id) |type_id| {
         const condition_type = result.get_type(type_id);
         switch (condition_type.kind) {
-            .struct_, .array => {
+            .struct_, .array, .pointer => {
                 print_error_line(
                     "cannot use type '{s}' as condition",
                     .{condition_type.name},
@@ -630,12 +680,56 @@ fn check_condition_expr(
     }
 }
 
-fn is_valid_lvalue(expr: Expr) bool {
+fn is_valid_lvalue(
+    alloc: Allocator,
+    expr: Expr,
+    decl_vars: *std.ArrayList(VarInfo),
+    result: *SemaResult,
+) SemaErr!bool {
     return switch (expr.as) {
-        .var_ => true,
-        .field_access => |field_access| is_valid_lvalue(field_access.object.*),
-        .index_access => |index_access| is_valid_lvalue(index_access.object.*),
-        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init => false,
+        .var_, .deref => true,
+        .field_access => |field_access| is_valid_lvalue(alloc, field_access.object.*, decl_vars, result),
+        .index_access => |index_access| {
+            switch (index_access.object.as) {
+                .str, .array_init, .arith, .bool_, .unary, .binary, .struct_init, .address_of => return false,
+                else => {},
+            }
+            if (try is_valid_lvalue(alloc, index_access.object.*, decl_vars, result)) {
+                return true;
+            }
+            const object_type_id = try sema_expr(alloc, index_access.object.*, decl_vars, result);
+            if (object_type_id) |resolved_id| {
+                return result.get_type(resolved_id).kind == .pointer;
+            }
+            return false;
+        },
+        .arith, .bool_, .unary, .binary, .str, .fn_call, .struct_init, .array_init, .address_of => false,
+    };
+}
+
+fn is_lvalue_mutable(
+    alloc: Allocator,
+    expr: Expr,
+    decl_vars: *std.ArrayList(VarInfo),
+    result: *SemaResult,
+) SemaErr!bool {
+    return switch (expr.as) {
+        .var_ => |name| {
+            const var_info = lookup_var(decl_vars.items, name) orelse return true;
+            return var_info.is_mutable;
+        },
+        .deref => true,
+        .field_access => |field_access| is_lvalue_mutable(alloc, field_access.object.*, decl_vars, result),
+        .index_access => |index_access| {
+            const object_type_id = try sema_expr(alloc, index_access.object.*, decl_vars, result);
+            if (object_type_id) |resolved_id| {
+                if (result.get_type(resolved_id).kind == .pointer) {
+                    return true;
+                }
+            }
+            return is_lvalue_mutable(alloc, index_access.object.*, decl_vars, result);
+        },
+        else => false,
     };
 }
 
@@ -706,7 +800,12 @@ fn sema_expr(
             };
             return var_info.type_id;
         },
-        .arith => return I32_TYPE_ID,
+        .arith => |arith| {
+            if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32)) {
+                return I64_TYPE_ID;
+            }
+            return I32_TYPE_ID;
+        },
         .bool_ => return BOOL_TYPE_ID,
         .unary => |unary| {
             const operand_type_id = try sema_expr(alloc, unary.operand.*, decl_vars, result);
@@ -721,6 +820,9 @@ fn sema_expr(
                             expr.cursor,
                         );
                         return SemaErr.TypeMismatch;
+                    }
+                    if (operand_type_id == I64_TYPE_ID or operand_type_id == U64_TYPE_ID) {
+                        return I64_TYPE_ID;
                     }
                     return I32_TYPE_ID;
                 },
@@ -754,7 +856,7 @@ fn sema_expr(
                         );
                         return SemaErr.TypeMismatch;
                     }
-                    return I32_TYPE_ID;
+                    return promote_integer_type(left_type_id, right_type_id);
                 },
                 .less, .less_equal, .greater, .greater_equal => {
                     if (!is_integer_type(left_type_id) or !is_integer_type(right_type_id)) {
@@ -772,9 +874,13 @@ fn sema_expr(
                 .equal, .not_equal => {
                     const both_integers = is_integer_type(left_type_id) and is_integer_type(right_type_id);
                     const both_booleans = left_type_id == BOOL_TYPE_ID and right_type_id == BOOL_TYPE_ID;
-                    if (!both_integers and !both_booleans) {
+                    const both_same_pointer = if (left_type_id) |left_id|
+                        (right_type_id != null and left_id == right_type_id.? and result.get_type(left_id).kind == .pointer)
+                    else
+                        false;
+                    if (!both_integers and !both_booleans and !both_same_pointer) {
                         print_error_line(
-                            "equality comparison requires compatible primitive operands",
+                            "equality comparison requires compatible operands",
                             .{},
                             expr.file_path,
                             expr.file_content,
@@ -934,8 +1040,47 @@ fn sema_expr(
                 return SemaErr.NotAnArray;
             };
             const object_type = result.get_type(object_type_id);
-            const array_type = switch (object_type.kind) {
-                .array => |array_info| array_info,
+
+            const index_type_id = try sema_expr(alloc, index_access.index.*, decl_vars, result);
+            if (!is_integer_type(index_type_id)) {
+                print_error_line(
+                    "index must be an integer",
+                    .{},
+                    index_access.index.file_path,
+                    index_access.index.file_content,
+                    index_access.index.cursor,
+                );
+                return SemaErr.TypeMismatch;
+            }
+
+            switch (object_type.kind) {
+                .array => |array_type| {
+                    const maybe_constant_index: ?i64 = switch (index_access.index.as) {
+                        .arith => |arith| arith.int_value,
+                        .unary => |unary| if (unary.operator == .negate and unary.operand.as == .arith)
+                            -unary.operand.as.arith.int_value
+                        else
+                            null,
+                        else => null,
+                    };
+                    if (maybe_constant_index) |constant_index| {
+                        if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
+                            print_error_line(
+                                "array index {} out of bounds for length {}",
+                                .{ constant_index, array_type.length },
+                                index_access.index.file_path,
+                                index_access.index.file_content,
+                                index_access.index.cursor,
+                            );
+                            return SemaErr.IndexOutOfBounds;
+                        }
+                    }
+
+                    return array_type.element_type_id;
+                },
+                .pointer => |pointer_type| {
+                    return pointer_type.pointee_type_id;
+                },
                 else => {
                     print_error_line(
                         "cannot index into non-array type '{s}'",
@@ -946,42 +1091,67 @@ fn sema_expr(
                     );
                     return SemaErr.NotAnArray;
                 },
-            };
-
-            const index_type_id = try sema_expr(alloc, index_access.index.*, decl_vars, result);
-            if (!is_integer_type(index_type_id)) {
+            }
+        },
+        .address_of => |address_of| {
+            if (!try is_valid_lvalue(alloc, address_of.operand.*, decl_vars, result)) {
                 print_error_line(
-                    "array index must be an integer",
+                    "cannot take address of non-lvalue expression",
                     .{},
-                    index_access.index.file_path,
-                    index_access.index.file_content,
-                    index_access.index.cursor,
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
                 );
-                return SemaErr.TypeMismatch;
+                return SemaErr.InvalidAddressOfTarget;
             }
-
-            const maybe_constant_index: ?i32 = switch (index_access.index.as) {
-                .arith => |arith| arith.i32_value,
-                .unary => |unary| if (unary.operator == .negate and unary.operand.as == .arith)
-                    -unary.operand.as.arith.i32_value
-                else
-                    null,
-                else => null,
+            const operand_type_id = (try sema_expr(alloc, address_of.operand.*, decl_vars, result)) orelse {
+                print_error_line(
+                    "cannot take address of untyped expression",
+                    .{},
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.InvalidAddressOfTarget;
             };
-            if (maybe_constant_index) |constant_index| {
-                if (constant_index < 0 or @as(usize, @intCast(constant_index)) >= array_type.length) {
-                    print_error_line(
-                        "array index {} out of bounds for length {}",
-                        .{ constant_index, array_type.length },
-                        index_access.index.file_path,
-                        index_access.index.file_content,
-                        index_access.index.cursor,
-                    );
-                    return SemaErr.IndexOutOfBounds;
-                }
+            if (!try is_lvalue_mutable(alloc, address_of.operand.*, decl_vars, result)) {
+                print_error_line(
+                    "cannot take mutable pointer to immutable parameter",
+                    .{},
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.AssignToImmutable;
             }
-
-            return array_type.element_type_id;
+            return try result.intern_pointer_type(alloc, operand_type_id);
+        },
+        .deref => |deref| {
+            const operand_type_id = (try sema_expr(alloc, deref.operand.*, decl_vars, result)) orelse {
+                print_error_line(
+                    "cannot dereference non-pointer value",
+                    .{},
+                    expr.file_path,
+                    expr.file_content,
+                    expr.cursor,
+                );
+                return SemaErr.NotAPointer;
+            };
+            const operand_type = result.get_type(operand_type_id);
+            const pointer_type = switch (operand_type.kind) {
+                .pointer => |pointer_info| pointer_info,
+                else => {
+                    print_error_line(
+                        "cannot dereference non-pointer type '{s}'",
+                        .{operand_type.name},
+                        expr.file_path,
+                        expr.file_content,
+                        expr.cursor,
+                    );
+                    return SemaErr.NotAPointer;
+                },
+            };
+            return pointer_type.pointee_type_id;
         },
     }
 }
@@ -1005,6 +1175,18 @@ fn register_common_types(alloc: Allocator, types: *std.ArrayList(Type)) !void {
         .alignment = 1,
         .kind = .{ .primitive = .bool },
     });
+    try types.append(alloc, .{
+        .name = "i64",
+        .size = 8,
+        .alignment = 8,
+        .kind = .{ .primitive = .i64 },
+    });
+    try types.append(alloc, .{
+        .name = "u64",
+        .size = 8,
+        .alignment = 8,
+        .kind = .{ .primitive = .u64 },
+    });
 }
 
 fn register_common_fns(alloc: Allocator, fn_names: *std.ArrayList(FnInfoDecl)) !void {
@@ -1016,15 +1198,6 @@ fn register_common_fns(alloc: Allocator, fn_names: *std.ArrayList(FnInfoDecl)) !
         .args = args,
         .return_type = null,
     });
-}
-
-fn get_lvalue_root_var_name(expr: Expr) ?[]const u8 {
-    return switch (expr.as) {
-        .var_ => |name| name,
-        .field_access => |field_access| get_lvalue_root_var_name(field_access.object.*),
-        .index_access => |index_access| get_lvalue_root_var_name(index_access.object.*),
-        else => null,
-    };
 }
 
 fn lookup_var(vars: []const VarInfo, needle: []const u8) ?VarInfo {
@@ -1710,6 +1883,92 @@ test "sema validates function calls, returns, and duplicate declarations" {
         \\fn do_nothing() {}
         \\fn main() {
         \\    var value: i32 = do_nothing();
+        \\}
+    ));
+}
+
+test "sema i64, u64, mutable pointers, and immutability rules" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Valid i64, u64, pointers, deref, pointer indexing, self-referential struct, mutating pointee via immutable pointer param
+    const result = try test_run_sema(alloc,
+        \\struct Node {
+        \\    value: i64,
+        \\    next: *Node,
+        \\}
+        \\struct Box {
+        \\    value: i64,
+        \\}
+        \\fn mutate_through_pointer(pointer: *i32, buffer: *u8, box_pointer: *Box) *u8 {
+        \\    pointer.* = pointer.* + 1;
+        \\    buffer[0] = 65;
+        \\    box_pointer.*.value = 5000000000;
+        \\    return &buffer[1];
+        \\}
+        \\fn main() {
+        \\    var x: i32 = 1;
+        \\    var bytes: [2]u8 = "AB";
+        \\    var count: u64 = 10000000000;
+        \\    var box: Box = @Box{ .value = count };
+        \\    var slot: *u8 = mutate_through_pointer(&x, &bytes[0], &box);
+        \\    slot.* = 66;
+        \\}
+    );
+
+    const node_id = result.lookup_type_by_name("Node").?;
+    const node_type = result.get_type(node_id);
+    try std.testing.expectEqual(@as(usize, 8), node_type.alignment);
+    try std.testing.expectEqual(@as(usize, 16), node_type.size);
+
+    // Reassigning a pointer parameter binding itself is forbidden
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\fn bad(left: *i32, right: *i32) {
+        \\    left = right;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Taking a mutable pointer to an immutable const-ref parameter is forbidden
+    try std.testing.expectError(SemaErr.AssignToImmutable, test_run_sema(alloc,
+        \\fn bad(value: i32) {
+        \\    var pointer: *i32 = &value;
+        \\}
+        \\fn main() {}
+    ));
+
+    // Taking address of non-lvalue is forbidden
+    try std.testing.expectError(SemaErr.InvalidAddressOfTarget, test_run_sema(alloc,
+        \\fn main() {
+        \\    var pointer: *i32 = &42;
+        \\}
+    ));
+
+    // Dereferencing a non-pointer is forbidden
+    try std.testing.expectError(SemaErr.NotAPointer, test_run_sema(alloc,
+        \\fn main() {
+        \\    var value: i32 = 1;
+        \\    var other: i32 = value.*;
+        \\}
+    ));
+
+    // Pointer type mismatch is forbidden
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var byte_value: u8 = 65;
+        \\    var pointer: *i32 = &byte_value;
+        \\}
+    ));
+
+    // Using pointer directly as condition is forbidden
+    try std.testing.expectError(SemaErr.TypeMismatch, test_run_sema(alloc,
+        \\fn main() {
+        \\    var value: i32 = 1;
+        \\    var pointer: *i32 = &value;
+        \\    if pointer {
+        \\        put_char(65);
+        \\    }
         \\}
     ));
 }

@@ -24,6 +24,11 @@ const WhileStmt = ast_pkg.WhileStmt;
 const ReturnStmt = ast_pkg.ReturnStmt;
 const SemaResult = sema_pkg.SemaResult;
 
+const I32_TYPE_ID = sema_pkg.I32_TYPE_ID;
+const I64_TYPE_ID = sema_pkg.I64_TYPE_ID;
+const U64_TYPE_ID = sema_pkg.U64_TYPE_ID;
+const BOOL_TYPE_ID = sema_pkg.BOOL_TYPE_ID;
+
 const parse = parser_pkg.parse;
 const sema = sema_pkg.sema;
 
@@ -156,15 +161,6 @@ fn is_builtin_put_char(name: []const u8) bool {
     return std.mem.eql(u8, name, "put_char");
 }
 
-fn is_lvalue_expr(expr: Expr) bool {
-    return switch (expr.as) {
-        .var_ => true,
-        .field_access => |field_access| is_lvalue_expr(field_access.object.*),
-        .index_access => |index_access| is_lvalue_expr(index_access.object.*),
-        else => false,
-    };
-}
-
 fn lookup_var_type_id(var_types: []const VarType, needle: []const u8) TypeId {
     var index: usize = var_types.len;
     while (index > 0) {
@@ -174,42 +170,160 @@ fn lookup_var_type_id(var_types: []const VarType, needle: []const u8) TypeId {
     panic("var {s} not found in stack size calculation", .{needle});
 }
 
-fn resolve_lvalue_type_id(expr: Expr, var_types: []const VarType, sema_result: SemaResult) TypeId {
+fn resolve_expr_type_id(expr: Expr, var_types: []const VarType, sema_result: SemaResult) TypeId {
     return switch (expr.as) {
         .var_ => |var_name| lookup_var_type_id(var_types, var_name),
+        .arith => |arith| if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32))
+            I64_TYPE_ID
+        else
+            I32_TYPE_ID,
+        .bool_ => BOOL_TYPE_ID,
+        .unary => |unary| switch (unary.operator) {
+            .negate => {
+                const operand_type_id = resolve_expr_type_id(unary.operand.*, var_types, sema_result);
+                return if (operand_type_id == I64_TYPE_ID or operand_type_id == U64_TYPE_ID) I64_TYPE_ID else I32_TYPE_ID;
+            },
+            .not_ => BOOL_TYPE_ID,
+        },
+        .binary => |binary| switch (binary.operator) {
+            .add, .subtract, .multiply, .divide, .modulo => {
+                const left_type_id = resolve_expr_type_id(binary.left.*, var_types, sema_result);
+                const right_type_id = resolve_expr_type_id(binary.right.*, var_types, sema_result);
+                if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
+                if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
+                return I32_TYPE_ID;
+            },
+            else => BOOL_TYPE_ID,
+        },
+        .fn_call => |fn_call| {
+            const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
+                panic("function {s} not found in codegen", .{fn_call.name});
+            const return_type = fn_sign.return_type orelse
+                panic("void function in value expression", .{});
+            return sema_result.resolve_type_expr(return_type) orelse
+                panic("return type not found in codegen", .{});
+        },
+        .struct_init => |struct_init| sema_result.lookup_type_by_name(struct_init.type_name) orelse
+            panic("struct {s} not found in codegen", .{struct_init.type_name}),
         .field_access => |field_access| {
-            const base_type_id = resolve_lvalue_type_id(field_access.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(field_access.object.*, var_types, sema_result);
             const base_type = sema_result.get_type(base_type_id);
             const field = base_type.kind.struct_.get_field(field_access.field) orelse
                 panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
             return field.type_id;
         },
         .index_access => |index_access| {
-            const base_type_id = resolve_lvalue_type_id(index_access.object.*, var_types, sema_result);
+            const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
             const base_type = sema_result.get_type(base_type_id);
-            return base_type.kind.array.element_type_id;
+            return switch (base_type.kind) {
+                .array => |array_type| array_type.element_type_id,
+                .pointer => |pointer_type| pointer_type.pointee_type_id,
+                else => panic("index_access on non-array/non-pointer type {s}", .{base_type.name}),
+            };
         },
-        else => panic("resolve_lvalue_type_id called on non-lvalue {}", .{std.meta.activeTag(expr.as)}),
+        .address_of => |address_of| {
+            const operand_type_id = resolve_expr_type_id(address_of.operand.*, var_types, sema_result);
+            return sema_result.lookup_pointer_type(operand_type_id) orelse
+                panic("pointer type not found in codegen", .{});
+        },
+        .deref => |deref| {
+            const operand_type_id = resolve_expr_type_id(deref.operand.*, var_types, sema_result);
+            const operand_type = sema_result.get_type(operand_type_id);
+            return operand_type.kind.pointer.pointee_type_id;
+        },
+        else => panic("resolve_expr_type_id called on {}", .{std.meta.activeTag(expr.as)}),
     };
 }
 
-fn resolve_context_lvalue_type_id(context: *const CodegenContext, expr: Expr) TypeId {
+fn resolve_context_expr_type_id(context: *const CodegenContext, expr: Expr) TypeId {
     return switch (expr.as) {
         .var_ => |var_name| (get_var(context.vars.items, var_name) orelse
             panic("var {s} not found in codegen", .{var_name})).type_id,
+        .arith => |arith| if (arith.int_value > std.math.maxInt(i32) or arith.int_value < std.math.minInt(i32))
+            I64_TYPE_ID
+        else
+            I32_TYPE_ID,
+        .bool_ => BOOL_TYPE_ID,
+        .unary => |unary| switch (unary.operator) {
+            .negate => {
+                const operand_type_id = resolve_context_expr_type_id(context, unary.operand.*);
+                return if (operand_type_id == I64_TYPE_ID or operand_type_id == U64_TYPE_ID) I64_TYPE_ID else I32_TYPE_ID;
+            },
+            .not_ => BOOL_TYPE_ID,
+        },
+        .binary => |binary| switch (binary.operator) {
+            .add, .subtract, .multiply, .divide, .modulo => {
+                const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
+                const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
+                if (left_type_id == I64_TYPE_ID or right_type_id == I64_TYPE_ID) return I64_TYPE_ID;
+                if (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) return U64_TYPE_ID;
+                return I32_TYPE_ID;
+            },
+            else => BOOL_TYPE_ID,
+        },
+        .fn_call => |fn_call| {
+            const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
+                panic("function {s} not found in codegen", .{fn_call.name});
+            const return_type = fn_sign.return_type orelse
+                panic("void function in value expression", .{});
+            return context.sema_result.resolve_type_expr(return_type) orelse
+                panic("return type not found in codegen", .{});
+        },
+        .struct_init => |struct_init| context.sema_result.lookup_type_by_name(struct_init.type_name) orelse
+            panic("struct {s} not found in codegen", .{struct_init.type_name}),
         .field_access => |field_access| {
-            const base_type_id = resolve_context_lvalue_type_id(context, field_access.object.*);
+            const base_type_id = resolve_context_expr_type_id(context, field_access.object.*);
             const base_type = context.sema_result.get_type(base_type_id);
             const field = base_type.kind.struct_.get_field(field_access.field) orelse
                 panic("field {s} not found on struct {s}", .{ field_access.field, base_type.name });
             return field.type_id;
         },
         .index_access => |index_access| {
-            const base_type_id = resolve_context_lvalue_type_id(context, index_access.object.*);
+            const base_type_id = resolve_context_expr_type_id(context, index_access.object.*);
             const base_type = context.sema_result.get_type(base_type_id);
-            return base_type.kind.array.element_type_id;
+            return switch (base_type.kind) {
+                .array => |array_type| array_type.element_type_id,
+                .pointer => |pointer_type| pointer_type.pointee_type_id,
+                else => panic("index_access on non-array/non-pointer type {s}", .{base_type.name}),
+            };
         },
-        else => panic("resolve_context_lvalue_type_id called on non-lvalue {}", .{std.meta.activeTag(expr.as)}),
+        .address_of => |address_of| {
+            const operand_type_id = resolve_context_expr_type_id(context, address_of.operand.*);
+            return context.sema_result.lookup_pointer_type(operand_type_id) orelse
+                panic("pointer type not found in codegen", .{});
+        },
+        .deref => |deref| {
+            const operand_type_id = resolve_context_expr_type_id(context, deref.operand.*);
+            const operand_type = context.sema_result.get_type(operand_type_id);
+            return operand_type.kind.pointer.pointee_type_id;
+        },
+        else => panic("resolve_context_expr_type_id called on {}", .{std.meta.activeTag(expr.as)}),
+    };
+}
+
+fn is_lvalue_expr(expr: Expr, var_types: []const VarType, sema_result: SemaResult) bool {
+    return switch (expr.as) {
+        .var_, .deref => true,
+        .field_access => |field_access| is_lvalue_expr(field_access.object.*, var_types, sema_result),
+        .index_access => |index_access| {
+            if (is_lvalue_expr(index_access.object.*, var_types, sema_result)) return true;
+            const object_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
+            return sema_result.get_type(object_type_id).kind == .pointer;
+        },
+        else => false,
+    };
+}
+
+fn is_context_lvalue_expr(context: *const CodegenContext, expr: Expr) bool {
+    return switch (expr.as) {
+        .var_, .deref => true,
+        .field_access => |field_access| is_context_lvalue_expr(context, field_access.object.*),
+        .index_access => |index_access| {
+            if (is_context_lvalue_expr(context, index_access.object.*)) return true;
+            const object_type_id = resolve_context_expr_type_id(context, index_access.object.*);
+            return context.sema_result.get_type(object_type_id).kind == .pointer;
+        },
+        else => false,
     };
 }
 
@@ -219,8 +333,8 @@ fn can_pass_directly_by_const_ref(
     var_types: []const VarType,
     sema_result: SemaResult,
 ) bool {
-    if (!is_lvalue_expr(expr)) return false;
-    return resolve_lvalue_type_id(expr, var_types, sema_result) == parameter_type_id;
+    if (!is_lvalue_expr(expr, var_types, sema_result)) return false;
+    return resolve_expr_type_id(expr, var_types, sema_result) == parameter_type_id;
 }
 
 fn calculate_lvalue_address_stack_size(
@@ -232,13 +346,21 @@ fn calculate_lvalue_address_stack_size(
     var current = start_offset;
     switch (expr.as) {
         .var_ => {},
+        .deref => |deref| {
+            current = calculate_rax_expr_stack_size(deref.operand.*, var_types, sema_result, current);
+        },
         .field_access => |field_access| {
             current = calculate_lvalue_address_stack_size(field_access.object.*, var_types, sema_result, current);
         },
         .index_access => |index_access| {
-            current = calculate_lvalue_address_stack_size(index_access.object.*, var_types, sema_result, current);
+            const base_type_id = resolve_expr_type_id(index_access.object.*, var_types, sema_result);
+            if (sema_result.get_type(base_type_id).kind == .pointer) {
+                current = calculate_rax_expr_stack_size(index_access.object.*, var_types, sema_result, current);
+            } else {
+                current = calculate_lvalue_address_stack_size(index_access.object.*, var_types, sema_result, current);
+            }
             if (index_access.index.as != .arith) {
-                current = calculate_eax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
+                current = calculate_rax_expr_stack_size(index_access.index.*, var_types, sema_result, current);
             }
         },
         else => {},
@@ -288,7 +410,7 @@ fn calculate_fn_call_args_stack_size(
     return current;
 }
 
-fn calculate_eax_expr_stack_size(
+fn calculate_rax_expr_stack_size(
     expr: Expr,
     var_types: []const VarType,
     sema_result: SemaResult,
@@ -297,15 +419,18 @@ fn calculate_eax_expr_stack_size(
     var current = start_offset;
     switch (expr.as) {
         .arith, .bool_, .str, .struct_init, .array_init => {},
-        .var_, .field_access, .index_access => {
+        .var_, .field_access, .index_access, .deref => {
             current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
         },
+        .address_of => |address_of| {
+            current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, sema_result, current);
+        },
         .unary => |unary| {
-            current = calculate_eax_expr_stack_size(unary.operand.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(unary.operand.*, var_types, sema_result, current);
         },
         .binary => |binary| {
-            current = calculate_eax_expr_stack_size(binary.left.*, var_types, sema_result, current);
-            current = calculate_eax_expr_stack_size(binary.right.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(binary.left.*, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(binary.right.*, var_types, sema_result, current);
         },
         .fn_call => |fn_call| {
             const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
@@ -359,11 +484,14 @@ fn calculate_store_expr_stack_size(
                 );
             }
         },
-        .var_, .field_access, .index_access => {
+        .var_, .field_access, .index_access, .deref => {
             current = calculate_lvalue_address_stack_size(expr, var_types, sema_result, current);
         },
+        .address_of => |address_of| {
+            current = calculate_lvalue_address_stack_size(address_of.operand.*, var_types, sema_result, current);
+        },
         .unary, .binary => {
-            current = calculate_eax_expr_stack_size(expr, var_types, sema_result, current);
+            current = calculate_rax_expr_stack_size(expr, var_types, sema_result, current);
         },
         .fn_call => |fn_call| {
             const fn_sign = sema_result.lookup_fn_by_name(fn_call.name) orelse
@@ -376,7 +504,7 @@ fn calculate_store_expr_stack_size(
             if (callee_return_type_id == destination_type_id) {
                 current = calculate_fn_call_args_stack_size(fn_call, var_types, sema_result, current);
             } else {
-                current = calculate_eax_expr_stack_size(expr, var_types, sema_result, current);
+                current = calculate_rax_expr_stack_size(expr, var_types, sema_result, current);
             }
         },
     }
@@ -412,7 +540,7 @@ fn calculate_block_stack_size(
                 try var_types.append(alloc, .{ .name = var_decl.var_, .type_id = type_id });
             },
             .if_ => |if_stmt| {
-                current = calculate_eax_expr_stack_size(if_stmt.if_eval, var_types.items, sema_result, current);
+                current = calculate_rax_expr_stack_size(if_stmt.if_eval, var_types.items, sema_result, current);
                 current = try calculate_block_stack_size(
                     alloc,
                     if_stmt.if_body,
@@ -422,7 +550,7 @@ fn calculate_block_stack_size(
                     current,
                 );
                 for (if_stmt.elseif_evals.items, if_stmt.elseif_thens.items) |eval, elseif_body| {
-                    current = calculate_eax_expr_stack_size(eval, var_types.items, sema_result, current);
+                    current = calculate_rax_expr_stack_size(eval, var_types.items, sema_result, current);
                     current = try calculate_block_stack_size(
                         alloc,
                         elseif_body,
@@ -457,7 +585,7 @@ fn calculate_block_stack_size(
                 }
             },
             .while_ => |while_stmt| {
-                current = calculate_eax_expr_stack_size(while_stmt.condition, var_types.items, sema_result, current);
+                current = calculate_rax_expr_stack_size(while_stmt.condition, var_types.items, sema_result, current);
                 current = try calculate_block_stack_size(
                     alloc,
                     while_stmt.body,
@@ -473,15 +601,15 @@ fn calculate_block_stack_size(
                     .fn_call => |fn_call| {
                         current = calculate_fn_call_args_stack_size(fn_call, var_types.items, sema_result, current);
                     },
-                    .unary, .binary => {
-                        current = calculate_eax_expr_stack_size(no_assign.rvalue, var_types.items, sema_result, current);
+                    .unary, .binary, .address_of, .deref => {
+                        current = calculate_rax_expr_stack_size(no_assign.rvalue, var_types.items, sema_result, current);
                     },
                     else => {},
                 }
             },
             .assign => |assign| {
                 current = calculate_lvalue_address_stack_size(assign.lvalue, var_types.items, sema_result, current);
-                const target_type_id = resolve_lvalue_type_id(assign.lvalue, var_types.items, sema_result);
+                const target_type_id = resolve_expr_type_id(assign.lvalue, var_types.items, sema_result);
                 current = calculate_store_expr_stack_size(
                     assign.rvalue,
                     target_type_id,
@@ -618,7 +746,7 @@ fn gen_block(context: *CodegenContext, w: *Writer, block: BlockStmt) error{OutOf
             .no_assign => |no_assign| {
                 switch (no_assign.rvalue.as) {
                     .fn_call => |fn_call| try gen_fn_call_expr(context, w, fn_call, null),
-                    .unary, .binary => try gen_expr_to_eax(context, w, no_assign.rvalue),
+                    .unary, .binary, .address_of, .deref => try gen_expr_to_rax(context, w, no_assign.rvalue),
                     .arith, .bool_, .str, .var_, .struct_init, .field_access, .array_init, .index_access => panic(
                         "panic with {}",
                         .{std.meta.activeTag(no_assign.rvalue.as)},
@@ -676,6 +804,10 @@ fn gen_return_stmt(
     print(w, "  jmp .L_fn_epilogue_{s}\n", .{context.fn_name});
 }
 
+fn fits_signed_i32(value: i64) bool {
+    return value >= std.math.minInt(i32) and value <= std.math.maxInt(i32);
+}
+
 fn gen_store_expr_at(
     context: *CodegenContext,
     w: *Writer,
@@ -687,9 +819,16 @@ fn gen_store_expr_at(
 
     switch (expr.as) {
         .arith => |arith| {
-            print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
-            destination.write_operand(w);
-            print(w, ", {}\n", .{arith.i32_value});
+            if (destination_type.size == 8 and !fits_signed_i32(arith.int_value)) {
+                print(w, "  mov rax, {}\n", .{arith.int_value});
+                print(w, "  mov qword ptr ", .{});
+                destination.write_operand(w);
+                print(w, ", rax\n", .{});
+            } else {
+                print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
+                destination.write_operand(w);
+                print(w, ", {}\n", .{arith.int_value});
+            }
         },
         .bool_ => |bool_expr| {
             const value: u8 = if (bool_expr.value) 1 else 0;
@@ -733,7 +872,7 @@ fn gen_store_expr_at(
                 print(w, ", {}\n", .{byte_value});
             }
         },
-        .var_, .field_access, .index_access => {
+        .var_, .field_access, .index_access, .deref => {
             switch (destination_type.kind) {
                 .struct_, .array => {
                     if (try_resolve_static_lvalue(context, expr)) |source| {
@@ -748,8 +887,8 @@ fn gen_store_expr_at(
                         gen_copy_from_rcx(w, destination, destination_type.size);
                     }
                 },
-                .primitive => {
-                    try gen_expr_to_eax(context, w, expr);
+                .primitive, .pointer => {
+                    try gen_expr_to_rax(context, w, expr);
                     print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
                     destination.write_operand(w);
                     print(w, ", {s}\n", .{register_for_size(destination_type.size)});
@@ -767,14 +906,14 @@ fn gen_store_expr_at(
             if (callee_return_type_id == destination_type_id) {
                 try gen_fn_call_expr(context, w, fn_call, .{ .stack_location = destination });
             } else {
-                try gen_expr_to_eax(context, w, expr);
+                try gen_expr_to_rax(context, w, expr);
                 print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
                 destination.write_operand(w);
                 print(w, ", {s}\n", .{register_for_size(destination_type.size)});
             }
         },
-        .unary, .binary => {
-            try gen_expr_to_eax(context, w, expr);
+        .unary, .binary, .address_of => {
+            try gen_expr_to_rax(context, w, expr);
             print(w, "  mov {s} ptr ", .{size_mov(destination_type.size)});
             destination.write_operand(w);
             print(w, ", {s}\n", .{register_for_size(destination_type.size)});
@@ -805,12 +944,18 @@ fn gen_store_expr_to_saved_address(
 
     switch (expr.as) {
         .arith => |arith| {
-            print(w, "  mov rcx, qword ptr [rsp]\n", .{});
-            print(w, "  mov {s} ptr [rcx + {}], {}\n", .{
-                size_mov(destination_type.size),
-                destination_offset,
-                arith.i32_value,
-            });
+            if (destination_type.size == 8 and !fits_signed_i32(arith.int_value)) {
+                print(w, "  mov rax, {}\n", .{arith.int_value});
+                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset});
+            } else {
+                print(w, "  mov rcx, qword ptr [rsp]\n", .{});
+                print(w, "  mov {s} ptr [rcx + {}], {}\n", .{
+                    size_mov(destination_type.size),
+                    destination_offset,
+                    arith.int_value,
+                });
+            }
         },
         .bool_ => |bool_expr| {
             const value: u8 = if (bool_expr.value) 1 else 0;
@@ -858,7 +1003,7 @@ fn gen_store_expr_to_saved_address(
                 });
             }
         },
-        .var_, .field_access, .index_access => {
+        .var_, .field_access, .index_access, .deref => {
             switch (destination_type.kind) {
                 .struct_, .array => {
                     if (try_resolve_static_lvalue(context, expr)) |source| {
@@ -875,8 +1020,8 @@ fn gen_store_expr_to_saved_address(
                         gen_copy_rcx_to_rdx(w, destination_offset, destination_type.size);
                     }
                 },
-                .primitive => {
-                    try gen_expr_to_eax(context, w, expr);
+                .primitive, .pointer => {
+                    try gen_expr_to_rax(context, w, expr);
                     print(w, "  mov rcx, qword ptr [rsp]\n", .{});
                     print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
                         size_mov(destination_type.size),
@@ -897,7 +1042,7 @@ fn gen_store_expr_to_saved_address(
             if (callee_return_type_id == destination_type_id) {
                 try gen_fn_call_expr(context, w, fn_call, .{ .saved_pointer = destination_offset });
             } else {
-                try gen_expr_to_eax(context, w, expr);
+                try gen_expr_to_rax(context, w, expr);
                 print(w, "  mov rcx, qword ptr [rsp]\n", .{});
                 print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
                     size_mov(destination_type.size),
@@ -906,8 +1051,8 @@ fn gen_store_expr_to_saved_address(
                 });
             }
         },
-        .unary, .binary => {
-            try gen_expr_to_eax(context, w, expr);
+        .unary, .binary, .address_of => {
+            try gen_expr_to_rax(context, w, expr);
             print(w, "  mov rcx, qword ptr [rsp]\n", .{});
             print(w, "  mov {s} ptr [rcx + {}], {s}\n", .{
                 size_mov(destination_type.size),
@@ -925,6 +1070,16 @@ fn gen_copy_bytes(
     size: usize,
 ) void {
     var offset: usize = 0;
+    while (offset + 8 <= size) : (offset += 8) {
+        const source_slot = source.at_byte_offset(offset);
+        const destination_slot = destination.at_byte_offset(offset);
+        print(w, "  mov rax, qword ptr ", .{});
+        source_slot.write_operand(w);
+        print(w, "\n", .{});
+        print(w, "  mov qword ptr ", .{});
+        destination_slot.write_operand(w);
+        print(w, ", rax\n", .{});
+    }
     while (offset + 4 <= size) : (offset += 4) {
         const source_slot = source.at_byte_offset(offset);
         const destination_slot = destination.at_byte_offset(offset);
@@ -949,6 +1104,13 @@ fn gen_copy_bytes(
 
 fn gen_copy_from_rcx(w: *Writer, destination: StackLocation, size: usize) void {
     var offset: usize = 0;
+    while (offset + 8 <= size) : (offset += 8) {
+        const destination_slot = destination.at_byte_offset(offset);
+        print(w, "  mov rax, qword ptr [rcx + {}]\n", .{offset});
+        print(w, "  mov qword ptr ", .{});
+        destination_slot.write_operand(w);
+        print(w, ", rax\n", .{});
+    }
     while (offset + 4 <= size) : (offset += 4) {
         const destination_slot = destination.at_byte_offset(offset);
         print(w, "  mov eax, dword ptr [rcx + {}]\n", .{offset});
@@ -967,6 +1129,13 @@ fn gen_copy_from_rcx(w: *Writer, destination: StackLocation, size: usize) void {
 
 fn gen_copy_to_rcx(w: *Writer, source: StackLocation, destination_offset: usize, size: usize) void {
     var offset: usize = 0;
+    while (offset + 8 <= size) : (offset += 8) {
+        const source_slot = source.at_byte_offset(offset);
+        print(w, "  mov rax, qword ptr ", .{});
+        source_slot.write_operand(w);
+        print(w, "\n", .{});
+        print(w, "  mov qword ptr [rcx + {}], rax\n", .{destination_offset + offset});
+    }
     while (offset + 4 <= size) : (offset += 4) {
         const source_slot = source.at_byte_offset(offset);
         print(w, "  mov eax, dword ptr ", .{});
@@ -985,6 +1154,10 @@ fn gen_copy_to_rcx(w: *Writer, source: StackLocation, destination_offset: usize,
 
 fn gen_copy_rcx_to_rdx(w: *Writer, destination_offset: usize, size: usize) void {
     var offset: usize = 0;
+    while (offset + 8 <= size) : (offset += 8) {
+        print(w, "  mov rax, qword ptr [rcx + {}]\n", .{offset});
+        print(w, "  mov qword ptr [rdx + {}], rax\n", .{destination_offset + offset});
+    }
     while (offset + 4 <= size) : (offset += 4) {
         print(w, "  mov eax, dword ptr [rcx + {}]\n", .{offset});
         print(w, "  mov dword ptr [rdx + {}], eax\n", .{destination_offset + offset});
@@ -1022,9 +1195,13 @@ fn try_resolve_static_lvalue(context: *const CodegenContext, expr: Expr) ?LValue
             if (index_access.index.as != .arith) return null;
             const base = try_resolve_static_lvalue(context, index_access.object.*) orelse return null;
             const base_type = context.sema_result.get_type(base.type_id);
-            const array_type = base_type.kind.array;
+            const array_type = switch (base_type.kind) {
+                .array => |array_info| array_info,
+                .pointer => return null,
+                else => panic("index_access on non-array/non-pointer type {s}", .{base_type.name}),
+            };
             const element_type = context.sema_result.get_type(array_type.element_type_id);
-            const constant_index: usize = @intCast(index_access.index.as.arith.i32_value);
+            const constant_index: usize = @intCast(index_access.index.as.arith.int_value);
             return .{
                 .rbp_offset = base.rbp_offset - constant_index * element_type.size,
                 .type_id = array_type.element_type_id,
@@ -1045,6 +1222,13 @@ fn gen_lvalue_address_to_rcx(context: *CodegenContext, w: *Writer, expr: Expr) e
             }
             return var_.type_id;
         },
+        .deref => |deref| {
+            const pointer_type_id = resolve_context_expr_type_id(context, deref.operand.*);
+            const pointer_type = context.sema_result.get_type(pointer_type_id).kind.pointer;
+            try gen_expr_to_rax(context, w, deref.operand.*);
+            print(w, "  mov rcx, rax\n", .{});
+            return pointer_type.pointee_type_id;
+        },
         .field_access => |field_access| {
             const base_type_id = try gen_lvalue_address_to_rcx(context, w, field_access.object.*);
             const base_type = context.sema_result.get_type(base_type_id);
@@ -1056,13 +1240,24 @@ fn gen_lvalue_address_to_rcx(context: *CodegenContext, w: *Writer, expr: Expr) e
             return field.type_id;
         },
         .index_access => |index_access| {
-            const base_type_id = try gen_lvalue_address_to_rcx(context, w, index_access.object.*);
-            const base_type = context.sema_result.get_type(base_type_id);
-            const array_type = base_type.kind.array;
-            const element_type = context.sema_result.get_type(array_type.element_type_id);
+            const object_type_id = resolve_context_expr_type_id(context, index_access.object.*);
+            const object_type = context.sema_result.get_type(object_type_id);
+            const element_type_id: TypeId = switch (object_type.kind) {
+                .array => |array_type| blk: {
+                    _ = try gen_lvalue_address_to_rcx(context, w, index_access.object.*);
+                    break :blk array_type.element_type_id;
+                },
+                .pointer => |pointer_type| blk: {
+                    try gen_expr_to_rax(context, w, index_access.object.*);
+                    print(w, "  mov rcx, rax\n", .{});
+                    break :blk pointer_type.pointee_type_id;
+                },
+                else => panic("index_access on non-array/non-pointer type {s}", .{object_type.name}),
+            };
+            const element_type = context.sema_result.get_type(element_type_id);
 
             if (index_access.index.as == .arith) {
-                const constant_index: usize = @intCast(index_access.index.as.arith.i32_value);
+                const constant_index: usize = @intCast(index_access.index.as.arith.int_value);
                 const byte_offset = constant_index * element_type.size;
                 if (byte_offset > 0) {
                     print(w, "  add rcx, {}\n", .{byte_offset});
@@ -1070,8 +1265,7 @@ fn gen_lvalue_address_to_rcx(context: *CodegenContext, w: *Writer, expr: Expr) e
             } else {
                 print(w, "  sub rsp, 16\n", .{});
                 print(w, "  mov qword ptr [rsp], rcx\n", .{});
-                try gen_expr_to_eax(context, w, index_access.index.*);
-                print(w, "  movsxd rax, eax\n", .{});
+                try gen_expr_to_rax(context, w, index_access.index.*);
                 if (element_type.size != 1) {
                     print(w, "  imul rax, rax, {}\n", .{element_type.size});
                 }
@@ -1080,7 +1274,7 @@ fn gen_lvalue_address_to_rcx(context: *CodegenContext, w: *Writer, expr: Expr) e
                 print(w, "  add rcx, rax\n", .{});
             }
 
-            return array_type.element_type_id;
+            return element_type_id;
         },
         else => panic("gen_lvalue_address_to_rcx not implemented for {}", .{std.meta.activeTag(expr.as)}),
     }
@@ -1093,8 +1287,8 @@ fn gen_if_stmt(context: *CodegenContext, w: *Writer, if_stmt: IfStmt) error{OutO
     const elseif_count = if_stmt.elseif_evals.items.len;
     const has_else = if_stmt.else_then != null;
 
-    try gen_expr_to_eax(context, w, if_stmt.if_eval);
-    print(w, "  cmp eax, 0\n", .{});
+    try gen_expr_to_rax(context, w, if_stmt.if_eval);
+    print(w, "  cmp rax, 0\n", .{});
     if (elseif_count > 0) {
         print(w, "  je .L_elseif_{}_0\n", .{if_id});
     } else if (has_else) {
@@ -1110,8 +1304,8 @@ fn gen_if_stmt(context: *CodegenContext, w: *Writer, if_stmt: IfStmt) error{OutO
 
     for (if_stmt.elseif_evals.items, if_stmt.elseif_thens.items, 0..) |eval, then_block, index| {
         print(w, ".L_elseif_{}_{}:\n", .{ if_id, index });
-        try gen_expr_to_eax(context, w, eval);
-        print(w, "  cmp eax, 0\n", .{});
+        try gen_expr_to_rax(context, w, eval);
+        print(w, "  cmp rax, 0\n", .{});
 
         const is_last_elseif = (index + 1 == elseif_count);
         if (!is_last_elseif) {
@@ -1140,8 +1334,8 @@ fn gen_while_stmt(context: *CodegenContext, w: *Writer, while_stmt: WhileStmt) e
     const while_id = context.next_label_id();
 
     print(w, ".L_while_start_{}:\n", .{while_id});
-    try gen_expr_to_eax(context, w, while_stmt.condition);
-    print(w, "  cmp eax, 0\n", .{});
+    try gen_expr_to_rax(context, w, while_stmt.condition);
+    print(w, "  cmp rax, 0\n", .{});
     print(w, "  je .L_while_end_{}\n", .{while_id});
 
     try context.loop_stack.append(context.alloc, while_id);
@@ -1152,32 +1346,46 @@ fn gen_while_stmt(context: *CodegenContext, w: *Writer, while_stmt: WhileStmt) e
     print(w, ".L_while_end_{}:\n", .{while_id});
 }
 
-fn gen_expr_to_eax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOfMemory}!void {
+fn gen_load_size_from_rbp_to_rax(w: *Writer, rbp_offset: usize, size: usize) void {
+    switch (size) {
+        1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{rbp_offset}),
+        4 => print(w, "  movsxd rax, dword ptr [rbp - {}]\n", .{rbp_offset}),
+        8 => print(w, "  mov rax, qword ptr [rbp - {}]\n", .{rbp_offset}),
+        else => panic("load not defined for size {}", .{size}),
+    }
+}
+
+fn gen_load_size_from_rcx_to_rax(w: *Writer, size: usize) void {
+    switch (size) {
+        1 => print(w, "  movzx eax, byte ptr [rcx]\n", .{}),
+        4 => print(w, "  movsxd rax, dword ptr [rcx]\n", .{}),
+        8 => print(w, "  mov rax, qword ptr [rcx]\n", .{}),
+        else => panic("load not defined for size {}", .{size}),
+    }
+}
+
+fn gen_expr_to_rax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOfMemory}!void {
     switch (expr.as) {
         .arith => |arith| {
-            print(w, "  mov eax, {}\n", .{arith.i32_value});
+            print(w, "  mov rax, {}\n", .{arith.int_value});
         },
         .bool_ => |bool_expr| {
             const value: u8 = if (bool_expr.value) 1 else 0;
-            print(w, "  mov eax, {}\n", .{value});
+            print(w, "  mov rax, {}\n", .{value});
         },
-        .var_, .field_access, .index_access => {
+        .var_, .field_access, .index_access, .deref => {
             if (try_resolve_static_lvalue(context, expr)) |location| {
                 const type_info = context.sema_result.get_type(location.type_id);
-                switch (type_info.size) {
-                    1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{location.rbp_offset}),
-                    4 => print(w, "  mov eax, dword ptr [rbp - {}]\n", .{location.rbp_offset}),
-                    else => panic("load not defined for size {}", .{type_info.size}),
-                }
+                gen_load_size_from_rbp_to_rax(w, location.rbp_offset, type_info.size);
             } else {
                 const type_id = try gen_lvalue_address_to_rcx(context, w, expr);
                 const type_info = context.sema_result.get_type(type_id);
-                switch (type_info.size) {
-                    1 => print(w, "  movzx eax, byte ptr [rcx]\n", .{}),
-                    4 => print(w, "  mov eax, dword ptr [rcx]\n", .{}),
-                    else => panic("load not defined for size {}", .{type_info.size}),
-                }
+                gen_load_size_from_rcx_to_rax(w, type_info.size);
             }
+        },
+        .address_of => |address_of| {
+            _ = try gen_lvalue_address_to_rcx(context, w, address_of.operand.*);
+            print(w, "  mov rax, rcx\n", .{});
         },
         .fn_call => |fn_call| {
             const fn_sign = context.sema_result.lookup_fn_by_name(fn_call.name) orelse
@@ -1201,114 +1409,130 @@ fn gen_expr_to_eax(context: *CodegenContext, w: *Writer, expr: Expr) error{OutOf
                 fn_call,
                 .{ .stack_location = StackLocation.rbp_minus(temporary_offset) },
             );
-            switch (return_type.size) {
-                1 => print(w, "  movzx eax, byte ptr [rbp - {}]\n", .{temporary_offset}),
-                4 => print(w, "  mov eax, dword ptr [rbp - {}]\n", .{temporary_offset}),
-                else => panic("load not defined for size {}", .{return_type.size}),
-            }
+            gen_load_size_from_rbp_to_rax(w, temporary_offset, return_type.size);
         },
         .unary => |unary| {
-            try gen_unary_expr_to_eax(context, w, unary);
+            try gen_unary_expr_to_rax(context, w, unary);
         },
         .binary => |binary| {
-            try gen_binary_expr_to_eax(context, w, binary);
+            try gen_binary_expr_to_rax(context, w, binary);
         },
-        .str, .struct_init, .array_init => panic("gen_expr_to_eax not implemented for {}", .{std.meta.activeTag(expr.as)}),
+        .str, .struct_init, .array_init => panic("gen_expr_to_rax not implemented for {}", .{std.meta.activeTag(expr.as)}),
     }
 }
 
-fn gen_unary_expr_to_eax(context: *CodegenContext, w: *Writer, unary: UnaryExpr) error{OutOfMemory}!void {
-    try gen_expr_to_eax(context, w, unary.operand.*);
+fn gen_unary_expr_to_rax(context: *CodegenContext, w: *Writer, unary: UnaryExpr) error{OutOfMemory}!void {
+    try gen_expr_to_rax(context, w, unary.operand.*);
     switch (unary.operator) {
-        .negate => print(w, "  neg eax\n", .{}),
+        .negate => print(w, "  neg rax\n", .{}),
         .not_ => print(w, "  xor eax, 1\n", .{}),
     }
 }
 
-fn gen_binary_expr_to_eax(context: *CodegenContext, w: *Writer, binary: BinaryExpr) error{OutOfMemory}!void {
+fn is_unsigned_binary(context: *const CodegenContext, binary: BinaryExpr) bool {
+    const left_type_id = resolve_context_expr_type_id(context, binary.left.*);
+    const right_type_id = resolve_context_expr_type_id(context, binary.right.*);
+    return (left_type_id == U64_TYPE_ID or right_type_id == U64_TYPE_ID) and
+        left_type_id != I64_TYPE_ID and
+        right_type_id != I64_TYPE_ID;
+}
+
+fn gen_binary_expr_to_rax(context: *CodegenContext, w: *Writer, binary: BinaryExpr) error{OutOfMemory}!void {
     switch (binary.operator) {
         .and_ => {
             const label_id = context.next_label_id();
-            try gen_expr_to_eax(context, w, binary.left.*);
-            print(w, "  cmp eax, 0\n", .{});
+            try gen_expr_to_rax(context, w, binary.left.*);
+            print(w, "  cmp rax, 0\n", .{});
             print(w, "  je .L_and_false_{}\n", .{label_id});
-            try gen_expr_to_eax(context, w, binary.right.*);
-            print(w, "  cmp eax, 0\n", .{});
+            try gen_expr_to_rax(context, w, binary.right.*);
+            print(w, "  cmp rax, 0\n", .{});
             print(w, "  setne al\n", .{});
             print(w, "  movzx eax, al\n", .{});
             print(w, "  jmp .L_and_end_{}\n", .{label_id});
             print(w, ".L_and_false_{}:\n", .{label_id});
-            print(w, "  mov eax, 0\n", .{});
+            print(w, "  mov rax, 0\n", .{});
             print(w, ".L_and_end_{}:\n", .{label_id});
             return;
         },
         .or_ => {
             const label_id = context.next_label_id();
-            try gen_expr_to_eax(context, w, binary.left.*);
-            print(w, "  cmp eax, 0\n", .{});
+            try gen_expr_to_rax(context, w, binary.left.*);
+            print(w, "  cmp rax, 0\n", .{});
             print(w, "  jne .L_or_true_{}\n", .{label_id});
-            try gen_expr_to_eax(context, w, binary.right.*);
-            print(w, "  cmp eax, 0\n", .{});
+            try gen_expr_to_rax(context, w, binary.right.*);
+            print(w, "  cmp rax, 0\n", .{});
             print(w, "  setne al\n", .{});
             print(w, "  movzx eax, al\n", .{});
             print(w, "  jmp .L_or_end_{}\n", .{label_id});
             print(w, ".L_or_true_{}:\n", .{label_id});
-            print(w, "  mov eax, 1\n", .{});
+            print(w, "  mov rax, 1\n", .{});
             print(w, ".L_or_end_{}:\n", .{label_id});
             return;
         },
         else => {},
     }
 
-    try gen_expr_to_eax(context, w, binary.left.*);
+    try gen_expr_to_rax(context, w, binary.left.*);
     print(w, "  sub rsp, 16\n", .{});
-    print(w, "  mov dword ptr [rsp], eax\n", .{});
-    try gen_expr_to_eax(context, w, binary.right.*);
-    print(w, "  mov ecx, eax\n", .{});
-    print(w, "  mov eax, dword ptr [rsp]\n", .{});
+    print(w, "  mov qword ptr [rsp], rax\n", .{});
+    try gen_expr_to_rax(context, w, binary.right.*);
+    print(w, "  mov rcx, rax\n", .{});
+    print(w, "  mov rax, qword ptr [rsp]\n", .{});
     print(w, "  add rsp, 16\n", .{});
 
+    const is_unsigned = is_unsigned_binary(context, binary);
+
     switch (binary.operator) {
-        .add => print(w, "  add eax, ecx\n", .{}),
-        .subtract => print(w, "  sub eax, ecx\n", .{}),
-        .multiply => print(w, "  imul eax, ecx\n", .{}),
+        .add => print(w, "  add rax, rcx\n", .{}),
+        .subtract => print(w, "  sub rax, rcx\n", .{}),
+        .multiply => print(w, "  imul rax, rcx\n", .{}),
         .divide => {
-            print(w, "  cdq\n", .{});
-            print(w, "  idiv ecx\n", .{});
+            if (is_unsigned) {
+                print(w, "  xor edx, edx\n", .{});
+                print(w, "  div rcx\n", .{});
+            } else {
+                print(w, "  cqo\n", .{});
+                print(w, "  idiv rcx\n", .{});
+            }
         },
         .modulo => {
-            print(w, "  cdq\n", .{});
-            print(w, "  idiv ecx\n", .{});
-            print(w, "  mov eax, edx\n", .{});
+            if (is_unsigned) {
+                print(w, "  xor edx, edx\n", .{});
+                print(w, "  div rcx\n", .{});
+            } else {
+                print(w, "  cqo\n", .{});
+                print(w, "  idiv rcx\n", .{});
+            }
+            print(w, "  mov rax, rdx\n", .{});
         },
         .equal => {
-            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  cmp rax, rcx\n", .{});
             print(w, "  sete al\n", .{});
             print(w, "  movzx eax, al\n", .{});
         },
         .not_equal => {
-            print(w, "  cmp eax, ecx\n", .{});
+            print(w, "  cmp rax, rcx\n", .{});
             print(w, "  setne al\n", .{});
             print(w, "  movzx eax, al\n", .{});
         },
         .less => {
-            print(w, "  cmp eax, ecx\n", .{});
-            print(w, "  setl al\n", .{});
+            print(w, "  cmp rax, rcx\n", .{});
+            print(w, "  {s} al\n", .{if (is_unsigned) "setb" else "setl"});
             print(w, "  movzx eax, al\n", .{});
         },
         .less_equal => {
-            print(w, "  cmp eax, ecx\n", .{});
-            print(w, "  setle al\n", .{});
+            print(w, "  cmp rax, rcx\n", .{});
+            print(w, "  {s} al\n", .{if (is_unsigned) "setbe" else "setle"});
             print(w, "  movzx eax, al\n", .{});
         },
         .greater => {
-            print(w, "  cmp eax, ecx\n", .{});
-            print(w, "  setg al\n", .{});
+            print(w, "  cmp rax, rcx\n", .{});
+            print(w, "  {s} al\n", .{if (is_unsigned) "seta" else "setg"});
             print(w, "  movzx eax, al\n", .{});
         },
         .greater_equal => {
-            print(w, "  cmp eax, ecx\n", .{});
-            print(w, "  setge al\n", .{});
+            print(w, "  cmp rax, rcx\n", .{});
+            print(w, "  {s} al\n", .{if (is_unsigned) "setae" else "setge"});
             print(w, "  movzx eax, al\n", .{});
         },
         .and_, .or_ => unreachable,
@@ -1361,8 +1585,8 @@ fn gen_fn_call_expr(
     for (fn_call.args.items, fn_sign.args.items, 0..) |argument_expr, parameter, index| {
         const parameter_type_id = context.sema_result.resolve_type_expr(parameter.type_) orelse
             panic("parameter type not found in codegen", .{});
-        const pass_directly = is_lvalue_expr(argument_expr) and
-            resolve_context_lvalue_type_id(context, argument_expr) == parameter_type_id;
+        const pass_directly = is_context_lvalue_expr(context, argument_expr) and
+            resolve_context_expr_type_id(context, argument_expr) == parameter_type_id;
         if (pass_directly) {
             _ = try gen_lvalue_address_to_rcx(context, w, argument_expr);
             print(w, "  mov qword ptr [rsp + {}], rcx\n", .{index * 8});
@@ -1416,6 +1640,7 @@ fn size_mov(size: usize) []const u8 {
     return switch (size) {
         1 => "byte",
         4 => "dword",
+        8 => "qword",
         else => panic("mov prefix not defined for {}", .{size}),
     };
 }
@@ -1424,6 +1649,7 @@ fn register_for_size(size: usize) []const u8 {
     return switch (size) {
         1 => "al",
         4 => "eax",
+        8 => "rax",
         else => panic("register not defined for size {}", .{size}),
     };
 }
@@ -1465,7 +1691,7 @@ test "codegen simple if without else" {
         \\}
     );
 
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, 1\n  cmp eax, 0\n  je .L_if_end_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 1\n  cmp rax, 0\n  je .L_if_end_0\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_0:\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_else_0:") == null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "jmp .L_if_end_0") == null);
@@ -1535,7 +1761,7 @@ test "codegen if across multiple functions and empty blocks" {
 
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_else_0:\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_0:\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rbp - 4]\n  cmp eax, 0\n  je .L_if_end_1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsxd rax, dword ptr [rbp - 4]\n  cmp rax, 0\n  je .L_if_end_1\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_if_end_1:\n") != null);
 }
 
@@ -1561,7 +1787,7 @@ test "codegen struct init and field access" {
     // Box has size 8, align 4: ch at offset 0 (rbp - 8), n at offset 4 (rbp - 4)
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov byte ptr [rbp - 8], 65\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov dword ptr [rbp - 4], 1\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rbp - 4]\n  cmp eax, 0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsxd rax, dword ptr [rbp - 4]\n  cmp rax, 0\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movzx eax, byte ptr [rbp - 8]\n") != null);
 }
 
@@ -1589,7 +1815,7 @@ test "codegen array string init and dynamic indexing" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movzx eax, byte ptr [rbp - 2]\n") != null);
     // dynamic index into i32 array -> scales by 4
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  imul rax, rax, 4\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rcx]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsxd rax, dword ptr [rcx]\n") != null);
 }
 
 test "codegen while loop with break and continue" {
@@ -1609,7 +1835,7 @@ test "codegen while loop with break and continue" {
         \\}
     );
 
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_while_start_0:\n  mov eax, 1\n  cmp eax, 0\n  je .L_while_end_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_while_start_0:\n  mov rax, 1\n  cmp rax, 0\n  je .L_while_end_0\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_1\n  jmp .L_while_start_0\n.L_if_end_1:\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  jmp .L_while_end_0\n  jmp .L_while_start_0\n.L_while_end_0:\n") != null);
 }
@@ -1638,9 +1864,7 @@ test "codegen nested while loops jump to innermost loop" {
 
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_while_start_0:\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_while_start_1:\n") != null);
-    // Inner if (label 2) continues inner loop (label 1), followed by inner break to label 1
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_2\n  jmp .L_while_start_1\n.L_if_end_2:\n  jmp .L_while_end_1\n  jmp .L_while_start_1\n.L_while_end_1:\n") != null);
-    // Outer if (label 3) continues outer loop (label 0), followed by outer break to label 0
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  je .L_if_end_3\n  jmp .L_while_start_0\n.L_if_end_3:\n  jmp .L_while_end_0\n  jmp .L_while_start_0\n.L_while_end_0:\n") != null);
 }
 
@@ -1703,7 +1927,7 @@ test "codegen dynamic array reassignment preserves destination address" {
     );
 
     // Dynamic primitive assignment saves destination pointer, loads rvalue, restores rcx, stores dword
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, dword ptr [rcx]\n  mov rcx, qword ptr [rsp]\n  mov dword ptr [rcx + 0], eax\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  movsxd rax, dword ptr [rcx]\n  mov rcx, qword ptr [rsp]\n  mov dword ptr [rcx + 0], eax\n") != null);
     // Dynamic aggregate copy uses rcx (source) and rdx (saved destination)
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rdx, qword ptr [rsp]\n  movzx eax, byte ptr [rcx + 0]\n  mov byte ptr [rdx + 0], al\n") != null);
     // 5-byte dynamic copy uses both dword and trailing byte transfers
@@ -1730,15 +1954,15 @@ test "codegen arithmetic, unary, comparison, and short-circuit operators" {
         \\}
     );
 
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  add eax, ecx\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  sub eax, ecx\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  imul eax, ecx\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cdq\n  idiv ecx\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov eax, edx\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  neg eax\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  add rax, rcx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  sub rax, rcx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  imul rax, rcx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cqo\n  idiv rcx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, rdx\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  neg rax\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  xor eax, 1\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp eax, ecx\n  setl al\n  movzx eax, al\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp eax, ecx\n  setne al\n  movzx eax, al\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, rcx\n  setl al\n  movzx eax, al\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  cmp rax, rcx\n  setne al\n  movzx eax, al\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_and_false_") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_or_true_") != null);
 }
@@ -1769,7 +1993,7 @@ test "codegen const-ref function parameters and caller-destination return" {
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov qword ptr [rbp - 8], rdi\n") != null);
     // Callee reads const-ref parameters directly via pointers at [rbp + 16], [rbp + 24], [rbp + 32]
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 16]\n  movzx eax, byte ptr [rcx]\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 24]\n  mov eax, dword ptr [rcx]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 24]\n  movsxd rax, dword ptr [rcx]\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 32]\n  movzx eax, byte ptr [rcx]\n") != null);
     // Callee writes return value directly to caller-provided destination and jumps to epilogue
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp - 8]\n") != null);
@@ -1822,8 +2046,33 @@ test "codegen const-ref lvalue passing, forwarding, aggregate return, and void e
     // forward_box forwards the incoming const-ref pointer directly without copying
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 16]\n  mov qword ptr [rsp + 0], rcx\n  call emit_box\n") != null);
     // emit_box reads box.code via pointer + field offset 4
-    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 16]\n  add rcx, 4\n  mov eax, dword ptr [rcx]\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 16]\n  add rcx, 4\n  movsxd rax, dword ptr [rcx]\n") != null);
     // Void early return jumps to epilogue
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  jmp .L_fn_epilogue_emit_box\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, assembly_output, ".L_fn_epilogue_emit_box:\n") != null);
+}
+
+test "codegen 64-bit integers and mutable pointers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const assembly_output = try test_compile_to_assembly(alloc,
+        \\fn bump(pointer: *i64) {
+        \\    pointer.* = pointer.* + 1;
+        \\}
+        \\fn main() {
+        \\    var big: i64 = 5000000000;
+        \\    var pointer: *i64 = &big;
+        \\    bump(pointer);
+        \\}
+    );
+
+    // 64-bit immediate > i32 max moves via rax into qword slot
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rax, 5000000000\n  mov qword ptr [rbp - 8], rax\n") != null);
+    // &big computes address into rcx -> rax -> qword slot
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  lea rcx, [rbp - 8]\n  mov rax, rcx\n  mov qword ptr [rbp - 16], rax\n") != null);
+    // Callee dereferences const-ref pointer param to get *i64, then loads/stores qword
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov rcx, qword ptr [rbp + 16]\n  mov rax, qword ptr [rcx]\n  mov rcx, rax\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, assembly_output, "  mov qword ptr [rcx + 0], rax\n") != null);
 }

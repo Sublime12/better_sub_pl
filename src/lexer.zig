@@ -38,7 +38,7 @@ pub const Lexer = struct {
     content: []const u8,
     token: TokenKind,
     tokenType: TokenType,
-    integer_value: ?i32,
+    integer_value: ?i64,
     float_value: ?f32,
     bool_value: ?bool,
     previous_cursor: Cursor,
@@ -136,7 +136,7 @@ pub const Lexer = struct {
                 l.token = t;
                 l.tokenType = .paren;
             },
-            .assign, .comma, .dot, .semicolon, .colon, .none, .at, .end => |t| {
+            .assign, .comma, .dot, .semicolon, .colon, .none, .at, .ampersand, .end => |t| {
                 l.token = t;
                 l.tokenType = .other;
             },
@@ -308,6 +308,11 @@ pub const Lexer = struct {
                 l.set_token(.at);
                 return true;
             },
+            '&' => {
+                l.clear_append_symbol(x);
+                l.set_token(.ampersand);
+                return true;
+            },
             '"' => {
                 const nb = l.countDComma();
                 l.name.clear(l.cursor.pos - 1);
@@ -391,7 +396,7 @@ pub const Lexer = struct {
                     l.set_token(.float);
                     return true;
                 }
-                const number = std.fmt.parseInt(i32, l.name.as_str(l.content), 10) catch {
+                const number = std.fmt.parseInt(i64, l.name.as_str(l.content), 10) catch {
                     panic("Expected number, found: {s}", .{l.name.as_str(l.content)});
                 };
                 l.integer_value = number;
@@ -548,6 +553,7 @@ const TokenKind = enum {
     semicolon,
     colon,
     at,
+    ampersand,
     none,
     end,
 
@@ -594,6 +600,7 @@ const TokenKind = enum {
             .semicolon => ";",
             .colon => ":",
             .at => "@",
+            .ampersand => "&",
             .none => "none",
             .end => "end",
         };
@@ -1158,6 +1165,36 @@ test "lex return keyword" {
 
     l.nexti();
     try expectEqual(.semicolon, l.token);
+
+    l.nexti();
+    try expectEqual(.end, l.token);
+}
+
+test "lex ampersand, deref, and 64-bit integer literals" {
+    const source_code = "&x ptr.* 5000000000";
+    var l = Lexer.init(source_code, "test.zig");
+
+    l.nexti();
+    try expectStrings("&", l.name.as_str(l.content));
+    try expectEqual(.ampersand, l.token);
+
+    l.nexti();
+    try expectStrings("x", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectStrings("ptr", l.name.as_str(l.content));
+    try expectEqual(.id, l.token);
+
+    l.nexti();
+    try expectEqual(.dot, l.token);
+
+    l.nexti();
+    try expectEqual(.prod, l.token);
+
+    l.nexti();
+    try expectEqual(@as(?i64, 5000000000), l.integer_value);
+    try expectEqual(.int, l.token);
 
     l.nexti();
     try expectEqual(.end, l.token);

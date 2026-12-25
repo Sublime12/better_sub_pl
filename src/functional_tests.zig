@@ -67,6 +67,11 @@ const test_cases = [_]TestCase{
         .file_path = "examples/functions.sub",
         .expected_stdout = "ABCDEFGHIJKLMNOEPQRSTU",
     },
+    .{
+        .name = "i64, u64, mutable pointers, deref, and slice buffer indexing",
+        .file_path = "examples/pointers_and_64bit.sub",
+        .expected_stdout = "ABCDEFGHIJKLMNO",
+    },
 };
 
 pub fn main(init: std.process.Init) !void {
